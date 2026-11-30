@@ -9,6 +9,7 @@ from typing import Any
 
 from config import Config
 from utils.logger import get_logger
+from modules.security.findings import normalize_findings, sanitize_secrets
 
 logger = get_logger("modeltrust.database")
 
@@ -152,6 +153,9 @@ def save_scan_result(
     """Store a security module's scan result."""
     conn = get_db_connection(db_path)
     try:
+        safe_findings = normalize_findings(module_name, findings)
+        safe_details = sanitize_secrets(raw_details or {})
+        safe_summary = sanitize_secrets(summary)
         cur = conn.execute(
             """
             INSERT INTO scan_results (
@@ -164,9 +168,9 @@ def save_scan_result(
                 module_name,
                 status,
                 severity,
-                summary,
-                json.dumps(findings, default=str),
-                json.dumps(raw_details or {}, default=str),
+                safe_summary,
+                json.dumps(safe_findings, default=str),
+                json.dumps(safe_details, default=str),
                 tool_name,
                 1 if tool_available else 0,
                 utc_now_iso(),
@@ -358,7 +362,7 @@ def get_assessment_full(artifact_id: int, db_path: Path | str | None = None) -> 
         ).fetchone()
         report = dict(rep_row) if rep_row else None
 
-        return {
+        bundle = {
             "artifact": artifact_dict,
             "scans": scans,
             "scans_list": scans_list,
@@ -367,6 +371,8 @@ def get_assessment_full(artifact_id: int, db_path: Path | str | None = None) -> 
             "registry_entry": registry_entry,
             "report": report,
         }
+        # Apply masking on reads too, so legacy assessment rows cannot reveal old secrets.
+        return sanitize_secrets(bundle)
     finally:
         conn.close()
 

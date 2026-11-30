@@ -152,6 +152,66 @@ def evaluate_policy(
                 message=unpinned_warnings[0].get("title", "Unpinned dependencies require review."),
             )
 
+    # Confirmed exposed credentials block publication; risky configuration is held for review.
+    secrets = scan_results.get("secret_analysis") or {}
+    secret_findings = secrets.get("findings") or []
+    confirmed_secrets = [
+        finding for finding in secret_findings
+        if str(finding.get("severity_code", finding.get("severity", ""))).upper() in {"HIGH", "CRITICAL"}
+        and finding.get("category") != "Scanner Coverage"
+    ]
+    if secrets.get("status") != "NOT SCANNED" and confirmed_secrets:
+        _add_violation(
+            rule_id="POL-007-SECRET",
+            module="secret_analysis",
+            action="REJECT",
+            severity="CRITICAL",
+            message=f"Secret analysis detected {len(confirmed_secrets)} credential-like value(s); rotate and remove them before approval.",
+        )
+    elif any(finding.get("category") == "Scanner Coverage" for finding in secret_findings):
+        _add_violation(
+            rule_id="POL-007-COVERAGE",
+            module="secret_analysis",
+            action="REVIEW",
+            severity="LOW",
+            message="Secret analysis skipped repository content; review coverage before approval.",
+        )
+
+    configuration = scan_results.get("configuration_analysis") or {}
+    risky_configuration = configuration.get("findings") or []
+    if configuration.get("status") != "NOT SCANNED" and risky_configuration:
+        high_config = [item for item in risky_configuration if str(item.get("severity_code", item.get("severity", ""))).upper() in {"CRITICAL", "HIGH"}]
+        if high_config:
+            _add_violation(
+                rule_id="POL-008-CONFIG",
+                module="configuration_analysis",
+                action="REVIEW",
+                severity="HIGH",
+                message=f"Repository configuration analysis found {len(high_config)} high-risk installation pattern(s) requiring manual review.",
+            )
+        elif any(item.get("category") == "Scanner Coverage" for item in risky_configuration):
+            _add_violation(
+                rule_id="POL-008-COVERAGE",
+                module="configuration_analysis",
+                action="REVIEW",
+                severity="LOW",
+                message="Repository configuration analysis skipped content; review scan coverage before approval.",
+            )
+
+    serialization_findings = (scan_results.get("serialization_analysis") or {}).get("findings") or []
+    high_serialization = [
+        item for item in serialization_findings
+        if str(item.get("severity_code", item.get("severity", ""))).upper() in {"CRITICAL", "HIGH"}
+    ]
+    if high_serialization and not (scan_results.get("serialization_analysis") or {}).get("raw_details", {}).get("malicious_detected"):
+        _add_violation(
+            rule_id="POL-009-ARTIFACT",
+            module="serialization_analysis",
+            action="REVIEW",
+            severity="HIGH",
+            message=f"Model artifact analysis found {len(high_serialization)} risky executable or loader pattern(s) requiring manual review.",
+        )
+
     # Rule 3: Failed integrity verification -> REJECT
     integ = scan_results.get("integrity") or {}
     if integ.get("status") == "FAIL" and rules.get("reject_on_integrity_failure", True):

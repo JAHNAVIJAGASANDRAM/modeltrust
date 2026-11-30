@@ -59,6 +59,8 @@ from modules.dependency_analysis.vulnerability_checker import (
     check_dependencies_vulnerabilities,
     is_pip_audit_available,
 )
+from modules.secret_analysis.secret_scanner import scan_secrets
+from modules.configuration_analysis.repository_config_scanner import scan_repository_configuration
 from modules.integrity.hash_generator import generate_integrity_report
 from modules.policy_engine.policy_evaluator import evaluate_policy
 from modules.provenance.provenance_analyzer import analyze_provenance
@@ -75,6 +77,7 @@ from modules.serialization_analysis.serialization_scanner import (
     run_serialization_scan,
 )
 from modules.static_analysis.sast_scanner import is_bandit_available, run_sast_scan
+from modules.security.findings import normalize_findings, sanitize_secrets
 from utils.logger import get_logger
 from utils.validators import ValidationError, validate_repository_url
 
@@ -134,29 +137,37 @@ def get_scanner_tool_status() -> dict[str, dict[str, Any]]:
             "available": is_syft_available(),
             "install": "winget install Anchore.Syft",
         },
+        "secret_scanner": {"name": "ModelTrust Secret Scanner", "available": True, "install": "Built in"},
+        "repository_configuration": {"name": "ModelTrust Repository Configuration Scanner", "available": True, "install": "Built in"},
     }
 
 
 def _safe_run_module(module_name: str, tool_name: str, fn, *args, **kwargs) -> dict[str, Any]:
     """Execute a security analysis module safely, returning NOT SCANNED on unexpected errors."""
     try:
-        return fn(*args, **kwargs)
+        result = sanitize_secrets(fn(*args, **kwargs))
+        if not isinstance(result, dict):
+            raise TypeError("scanner returned a non-object result")
+        result["module_name"] = module_name
+        result["findings"] = normalize_findings(module_name, result.get("findings") or [])
+        return result
     except Exception as exc:
-        logger.exception("Unhandled error in module '%s': %s", module_name, exc)
+        logger.error("Scanner '%s' failed (exception type %s).", module_name, type(exc).__name__)
         return {
             "module_name": module_name,
             "status": "NOT SCANNED",
             "severity": "MEDIUM",
-            "summary": f"Module execution failed unexpectedly: {exc}",
+            "summary": "Module execution failed unexpectedly; scanner output was withheld.",
             "findings": [
                 {
                     "title": f"{module_name} Execution Error",
                     "severity": "MEDIUM",
-                    "description": str(exc),
+                    "description": "The scanner encountered an internal error. Sensitive exception details were withheld.",
+                    "evidence": f"Scanner exception type: {type(exc).__name__}",
                     "recommendation": "Inspect application logs and re-run the assessment.",
                 }
             ],
-            "raw_details": {"error": str(exc)},
+            "raw_details": {"error_type": type(exc).__name__},
             "tool_name": tool_name,
             "tool_available": False,
         }
@@ -213,6 +224,13 @@ def run_full_assessment(
         )
         scan_outputs["static_analysis"] = _safe_run_module(
             "static_analysis", "Bandit", run_sast_scan, local_path
+        )
+        scan_outputs["secret_analysis"] = _safe_run_module(
+            "secret_analysis", "ModelTrust Secret Scanner", scan_secrets, local_path
+        )
+        scan_outputs["configuration_analysis"] = _safe_run_module(
+            "configuration_analysis", "ModelTrust Repository Configuration Scanner",
+            scan_repository_configuration, local_path,
         )
         scan_outputs["dependency_analysis"] = _safe_run_module(
             "dependency_analysis", "pip-audit + OSV API", check_dependencies_vulnerabilities, local_path

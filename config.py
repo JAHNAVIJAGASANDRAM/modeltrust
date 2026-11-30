@@ -94,6 +94,8 @@ class Config:
             "static_analysis",
             "dependency_analysis",
             "serialization_analysis",
+            "secret_analysis",
+            "configuration_analysis",
             "integrity",
             "sbom",
         ],

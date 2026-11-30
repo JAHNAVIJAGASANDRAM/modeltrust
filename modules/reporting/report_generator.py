@@ -21,6 +21,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from config import Config
 from utils.logger import get_logger
 from utils.validators import sanitize_filename
+from modules.security.findings import sanitize_secrets
 
 logger = get_logger("modeltrust.reporting")
 
@@ -28,6 +29,8 @@ MODULE_LABELS = {
     "provenance": "Repository Provenance Analysis",
     "static_analysis": "Static Code Security Analysis (Bandit)",
     "dependency_analysis": "Dependency Vulnerability Analysis (pip-audit & OSV)",
+    "secret_analysis": "Secret and Credential Exposure Analysis",
+    "configuration_analysis": "Repository Installation and Configuration Analysis",
     "serialization_analysis": "Serialization Safety Analysis (PickleScan)",
     "integrity": "Integrity Verification (SHA-256)",
     "sbom": "SBOM Generation (Syft)",
@@ -57,6 +60,7 @@ def _p(text: Any, style: ParagraphStyle) -> Paragraph:
 
 def generate_pdf_report(assessment_bundle: dict[str, Any]) -> dict[str, str]:
     """Generate a comprehensive PDF report for the given full assessment bundle."""
+    assessment_bundle = sanitize_secrets(assessment_bundle)
     Config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     artifact = assessment_bundle["artifact"]
@@ -203,6 +207,8 @@ def generate_pdf_report(assessment_bundle: dict[str, Any]) -> dict[str, str]:
         "provenance",
         "static_analysis",
         "dependency_analysis",
+        "secret_analysis",
+        "configuration_analysis",
         "serialization_analysis",
         "integrity",
         "sbom",
@@ -239,16 +245,20 @@ def generate_pdf_report(assessment_bundle: dict[str, Any]) -> dict[str, str]:
             f_rows = [[
                 _p("Severity", ParagraphStyle("fth1", parent=small_style, fontName="Helvetica-Bold")),
                 _p("Finding", ParagraphStyle("fth2", parent=small_style, fontName="Helvetica-Bold")),
-                _p("Description", ParagraphStyle("fth3", parent=small_style, fontName="Helvetica-Bold")),
+                _p("Evidence", ParagraphStyle("fth3", parent=small_style, fontName="Helvetica-Bold")),
+                _p("Remediation", ParagraphStyle("fth4", parent=small_style, fontName="Helvetica-Bold")),
             ]]
             for f in mod_findings[:25]:
                 loc = f" ({f['file']}:{f['line']})" if f.get("file") and f.get("line") else (f" ({f['file']})" if f.get("file") else "")
+                category = f.get("category") or f.get("scanner")
+                category_label = f" — {category}" if category else ""
                 f_rows.append([
                     _p(f.get("severity", "INFO"), small_style),
-                    _p(f"{f.get('title', 'Finding')}{loc}", small_style),
-                    _p(str(f.get("description") or "")[:280], small_style),
+                    _p(f"{f.get('title', 'Finding')}{category_label}{loc}", small_style),
+                    _p(str(f.get("evidence") or f.get("description") or "")[:300], small_style),
+                    _p(str(f.get("remediation") or f.get("recommendation") or "Review the finding.")[:300], small_style),
                 ])
-            ft = Table(f_rows, colWidths=[22 * mm, 58 * mm, 98 * mm])
+            ft = Table(f_rows, colWidths=[20 * mm, 45 * mm, 58 * mm, 55 * mm])
             ft.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
                 ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),

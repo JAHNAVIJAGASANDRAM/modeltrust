@@ -22,7 +22,7 @@ logger = get_logger("modeltrust.dependency.scanner")
 _REQ_LINE_RE = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?\s*([=<>!~]=?[^;#\s,]+(?:\s*,\s*[=<>!~]=?[^;#\s,]+)*)?"
 )
-_EXACT_VER_RE = re.compile(r"==\s*([A-Za-z0-9._+-]+)")
+_EXACT_VER_RE = re.compile(r"^==\s*([A-Za-z0-9][A-Za-z0-9._+-]*)$")
 
 
 def _normalize_pkg_name(name: str) -> str:
@@ -179,7 +179,10 @@ def _parse_package_json(path: Path) -> list[dict[str, Any]]:
         if isinstance(mapping, dict):
             for pkg, ver in mapping.items():
                 ver_str = str(ver or "").strip()
-                clean_ver = ver_str.lstrip("^~=") if re.match(r"^[\^~=]?\d+\.\d+", ver_str) else None
+                exact_semver = re.fullmatch(
+                    r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver_str
+                )
+                clean_ver = ver_str.lstrip("v") if exact_semver else None
                 deps.append({
                     "name": pkg,
                     "normalized_name": pkg.lower(),
@@ -190,11 +193,143 @@ def _parse_package_json(path: Path) -> list[dict[str, Any]]:
     return deps
 
 
+def _locked_dependency(name: str, version: Any, manifest: str, ecosystem: str = "PyPI") -> dict[str, Any] | None:
+    version_text = str(version or "").strip()
+    if version_text.startswith("=="):
+        version_text = version_text[2:]
+    if not name or not version_text or version_text in ("*", "latest"):
+        return None
+    normalized = name.lower() if ecosystem == "npm" else _normalize_pkg_name(name)
+    return {
+        "name": name,
+        "normalized_name": normalized,
+        "specifier": f"=={version_text}",
+        "version": version_text,
+        "ecosystem": ecosystem,
+        "locked": True,
+        "source_manifest": manifest,
+    }
+
+
+def _parse_python_toml_lock(path: Path) -> list[dict[str, Any]]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    packages = data.get("package") or []
+    if not isinstance(packages, list):
+        return []
+    manifest = path.name
+    return [item for entry in packages if isinstance(entry, dict)
+            if (item := _locked_dependency(str(entry.get("name") or ""), entry.get("version"), manifest))]
+
+
+def _parse_pipfile_lock(path: Path) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    deps = []
+    for section in ("default", "develop"):
+        mapping = data.get(section) or {}
+        if not isinstance(mapping, dict):
+            continue
+        for name, entry in mapping.items():
+            version = entry.get("version") if isinstance(entry, dict) else entry
+            item = _locked_dependency(name, version, path.name)
+            if item:
+                deps.append(item)
+    return deps
+
+
+def _parse_npm_lock(path: Path) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    deps: list[dict[str, Any]] = []
+    packages = data.get("packages") or {}
+    if isinstance(packages, dict):
+        for package_path, entry in packages.items():
+            if not package_path or not isinstance(entry, dict):
+                continue
+            marker = "node_modules/"
+            if marker not in package_path:
+                continue
+            name = package_path.rsplit(marker, 1)[-1]
+            item = _locked_dependency(name, entry.get("version"), path.name, "npm")
+            if item:
+                deps.append(item)
+    # npm lock v1 nests transitive entries under dependencies.
+    def visit(mapping: Any) -> None:
+        if not isinstance(mapping, dict):
+            return
+        for name, entry in mapping.items():
+            if not isinstance(entry, dict):
+                continue
+            item = _locked_dependency(name, entry.get("version"), path.name, "npm")
+            if item:
+                deps.append(item)
+            visit(entry.get("dependencies"))
+    visit(data.get("dependencies"))
+    return deps
+
+
+def _parse_yarn_lock(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    deps = []
+    selectors: list[str] = []
+    for line in lines + [""]:
+        if line and not line[0].isspace() and line.rstrip().endswith(":"):
+            selectors = [part.strip().strip('"\'') for part in line.rstrip()[:-1].split(",")]
+            continue
+        match = re.match(r"\s+version\s+['\"]?([^'\"\s]+)", line)
+        if match:
+            for selector in selectors:
+                name_match = re.match(r"^(@[^/]+/[^@]+|[^@]+)@", selector)
+                if name_match:
+                    item = _locked_dependency(name_match.group(1), match.group(1), path.name, "npm")
+                    if item:
+                        deps.append(item)
+            selectors = []
+    return deps
+
+
+def _parse_pnpm_lock(path: Path) -> list[dict[str, Any]]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, yaml.YAMLError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    deps = []
+    spec_re = re.compile(r"^(@[^/]+/[^@]+|[^@]+)@([^()]+)(?:\(.*\))?$")
+    for section in ("packages", "snapshots"):
+        mapping = data.get(section) or {}
+        if not isinstance(mapping, dict):
+            continue
+        for spec, entry in mapping.items():
+            match = spec_re.match(str(spec).strip().strip("'\""))
+            if not match:
+                continue
+            name, version = match.groups()
+            if version.startswith("npm:"):
+                continue
+            item = _locked_dependency(name, version, path.name, "npm")
+            if item:
+                deps.append(item)
+    return deps
+
+
 def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
     """Discover dependency manifests and extract deduplicated dependency descriptors."""
     repo_dir = Path(repo_dir)
     manifests: list[str] = []
     requirements_files: list[Path] = []
+    lock_files: list[str] = []
     extracted: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str, str]] = set()
 
@@ -207,7 +342,7 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
         extracted.append(dep)
 
     for path in sorted(repo_dir.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             continue
         # Skip hidden virtualenvs or git folders
         if any(part.startswith(".") or part in ("node_modules", "__pycache__", "venv") for part in path.relative_to(repo_dir).parts):
@@ -216,9 +351,11 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
         fname = path.name.lower()
         rel = str(path.relative_to(repo_dir)).replace("\\", "/")
 
-        if fname == "requirements.txt" or (fname.startswith("requirements") and fname.endswith(".txt")):
+        if fname == "requirements.txt" or (fname.startswith("requirements") and fname.endswith((".txt", ".lock"))):
             manifests.append(rel)
             requirements_files.append(path)
+            if fname.endswith(".lock"):
+                lock_files.append(rel)
             for dep in _parse_requirements_txt(path):
                 _add(dep, rel)
         elif fname == "pyproject.toml":
@@ -237,9 +374,35 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
             manifests.append(rel)
             for dep in _parse_package_json(path):
                 _add(dep, rel)
+        elif fname in {"poetry.lock", "uv.lock", "pdm.lock"}:
+            manifests.append(rel)
+            lock_files.append(rel)
+            for dep in _parse_python_toml_lock(path):
+                _add(dep, rel)
+        elif fname == "pipfile.lock":
+            manifests.append(rel)
+            lock_files.append(rel)
+            for dep in _parse_pipfile_lock(path):
+                _add(dep, rel)
+        elif fname in {"package-lock.json", "npm-shrinkwrap.json"}:
+            manifests.append(rel)
+            lock_files.append(rel)
+            for dep in _parse_npm_lock(path):
+                _add(dep, rel)
+        elif fname == "yarn.lock":
+            manifests.append(rel)
+            lock_files.append(rel)
+            for dep in _parse_yarn_lock(path):
+                _add(dep, rel)
+        elif fname == "pnpm-lock.yaml":
+            manifests.append(rel)
+            lock_files.append(rel)
+            for dep in _parse_pnpm_lock(path):
+                _add(dep, rel)
 
     return {
         "manifests": manifests,
         "requirements_files": requirements_files,
+        "lock_files": lock_files,
         "dependencies": extracted,
     }

@@ -138,6 +138,10 @@ Administrators can use `/admin/` to review system and assessment status, manage 
 
 For the full assessment application's report ownership field, apply `database/migrations/002_report_authorization.sql` once to the configured `MODELTRUST_DB_PATH` database (default: `database/modeltrust.db`) after taking a backup. Startup does not apply this migration. Existing assessments without an authenticated owner are administrator-only until access is explicitly granted. Report grants and report access audit events are stored in the authenticated account database.
 
+### Security scan coverage
+
+Dependency analysis reads Python and npm manifests plus common lockfiles, checks exact versions against OSV.dev, and uses `pip-audit` when available for pinned requirements. Unpinned declarations are reported separately. If vulnerability data cannot be queried, the dependency result is marked **NOT SCANNED** rather than clean. Model artifacts are inspected statically; repository code and downloaded model files are never executed or deserialized. Secret findings and saved scan output redact credential-shaped values. Repository configuration checks inspect scripts and config content without invoking it. Finding records carry scanner/category, normalized severity, location when known, redacted evidence, and remediation guidance.
+
 ---
 
 ## Security Practices Implemented

@@ -55,6 +55,8 @@
   ('provenance', 'Repository Provenance', 'bi-fingerprint'),
   ('static_analysis', 'Static Code Analysis', 'bi-code-slash'),
   ('dependency_analysis', 'Dependency Analysis', 'bi-boxes'),
+  ('secret_analysis', 'Secret Exposure', 'bi-key'),
+  ('configuration_analysis', 'Repository Configuration', 'bi-gear'),
   ('serialization_analysis', 'Serialization Analysis', 'bi-file-earmark-lock'),
   ('integrity', 'Integrity Verification', 'bi-hash'),
   ('sbom', 'SBOM Generation', 'bi-list-check')
@@ -222,9 +224,11 @@
                     </td>
                     <td>
                       <div>{{ f.description }}</div>
-                      {% if f.recommendation %}
+                      {% if f.evidence %}<div class="text-secondary mt-1"><strong>Evidence:</strong> <code>{{ f.evidence }}</code></div>{% endif %}
+                      {% set remediation = f.remediation or f.recommendation %}
+                      {% if remediation %}
                         <div class="text-info mt-1" style="font-size: 0.76rem;">
-                          <i class="bi bi-lightbulb me-1"></i>{{ f.recommendation }}
+                          <i class="bi bi-lightbulb me-1"></i>{{ remediation }}
                         </div>
                       {% endif %}
                     </td>

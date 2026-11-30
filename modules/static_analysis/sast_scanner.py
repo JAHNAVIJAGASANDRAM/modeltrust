@@ -16,6 +16,7 @@ from typing import Any
 
 from config import Config
 from utils.logger import get_logger
+from modules.security.findings import normalize_findings, sanitize_secrets
 
 logger = get_logger("modeltrust.sast")
 
@@ -32,7 +33,7 @@ def _rel_path(file_path: str, repo_dir: Path) -> str:
         return file_path
 
 
-def run_sast_scan(repo_dir: Path) -> dict[str, Any]:
+def _run_sast_scan(repo_dir: Path) -> dict[str, Any]:
     """Scan Python files in repo_dir using Bandit without executing any repository code."""
     repo_dir = Path(repo_dir)
     python_files = sorted(p for p in repo_dir.rglob("*.py") if p.is_file())
@@ -223,3 +224,10 @@ def run_sast_scan(repo_dir: Path) -> dict[str, Any]:
         "tool_name": "Bandit",
         "tool_available": True,
     }
+
+
+def run_sast_scan(repo_dir: Path) -> dict[str, Any]:
+    """Run Bandit and redact/normalize all findings before returning them."""
+    result = sanitize_secrets(_run_sast_scan(repo_dir))
+    result["findings"] = normalize_findings("static_analysis", result.get("findings") or [])
+    return result
