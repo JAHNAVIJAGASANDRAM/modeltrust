@@ -377,6 +377,43 @@ def get_assessment_full(artifact_id: int, db_path: Path | str | None = None) -> 
         conn.close()
 
 
+def get_latest_integrity_baseline(
+    repository_url: str,
+    exclude_artifact_id: int | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Return the latest complete integrity manifest for this repository, if available."""
+    conn = get_db_connection(db_path)
+    try:
+        sql = """
+            SELECT a.id, a.assessment_id, s.raw_details_json
+            FROM artifacts a JOIN scan_results s ON s.artifact_id = a.id
+            WHERE a.repository_url = ? AND a.status = 'COMPLETED' AND s.module_name = 'integrity'
+        """
+        params: list[Any] = [repository_url]
+        if exclude_artifact_id is not None:
+            sql += " AND a.id <> ?"
+            params.append(exclude_artifact_id)
+        sql += " ORDER BY a.id DESC, s.id DESC"
+        rows = conn.execute(sql, params).fetchall()
+        for row in rows:
+            try:
+                details = json.loads(row["raw_details_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if (details.get("composite_hash") and int(details.get("file_count") or 0) > 0
+                    and isinstance(details.get("file_hashes"), dict)
+                    and not details.get("partial") and not details.get("partial_download")):
+                return {
+                    "artifact_id": int(row["id"]), "assessment_id": row["assessment_id"],
+                    "composite_hash": details["composite_hash"],
+                    "file_hashes": details["file_hashes"],
+                }
+        return None
+    finally:
+        conn.close()
+
+
 def list_artifact_ids(db_path: Path | str | None = None) -> list[int]:
     """List assessment IDs without returning report or finding content."""
     conn = get_db_connection(db_path)

@@ -44,6 +44,7 @@ from app.reports.authorization import (
 from database.db import (
     create_artifact_record,
     get_assessment_full,
+    get_latest_integrity_baseline,
     artifact_exists,
     get_dashboard_summary,
     init_db,
@@ -131,6 +132,11 @@ def get_scanner_tool_status() -> dict[str, dict[str, Any]]:
             "name": "PickleScan (Serialization)",
             "available": is_picklescan_available(),
             "install": "pip install picklescan",
+        },
+        "sbom": {
+            "name": "ModelTrust CycloneDX AI-BOM Generator",
+            "available": True,
+            "install": "Built in",
         },
         "syft": {
             "name": "Syft (SBOM)",
@@ -220,7 +226,7 @@ def run_full_assessment(
         # Steps 3–8: Run all 6 independent security analysis modules
         scan_outputs: dict[str, dict[str, Any]] = {}
         scan_outputs["provenance"] = _safe_run_module(
-            "provenance", "ModelTrust Provenance Analyzer", analyze_provenance, metadata
+            "provenance", "ModelTrust Provenance Analyzer", analyze_provenance, metadata, utc_now_iso()
         )
         scan_outputs["static_analysis"] = _safe_run_module(
             "static_analysis", "Bandit", run_sast_scan, local_path
@@ -242,11 +248,22 @@ def run_full_assessment(
             local_path,
             metadata.get("remote_files"),
         )
+        partial_download = bool(download.get("truncated") or download.get("skipped_files"))
+        previous_integrity = get_latest_integrity_baseline(
+            parsed["normalized_url"], exclude_artifact_id=artifact_id
+        )
         scan_outputs["integrity"] = _safe_run_module(
-            "integrity", "SHA-256 Cryptographic Hasher", generate_integrity_report, local_path
+            "integrity", "SHA-256 Cryptographic Hasher", generate_integrity_report, local_path,
+            previous_integrity.get("composite_hash") if previous_integrity and not partial_download else None,
+            previous_integrity.get("file_hashes") if previous_integrity and not partial_download else None,
+            partial_download,
         )
         scan_outputs["sbom"] = _safe_run_module(
-            "sbom", "Syft", generate_sbom, local_path, assessment_id
+            "sbom", "ModelTrust CycloneDX AI-BOM Generator", generate_sbom, local_path, assessment_id,
+            metadata=metadata,
+            dependency_result=scan_outputs.get("dependency_analysis"),
+            integrity_result=scan_outputs.get("integrity"),
+            assessment_timestamp=utc_now_iso(),
         )
 
         # Persist individual scan results
@@ -563,12 +580,27 @@ def download_sbom(artifact_id: int):
         abort(404)
 
     sbom_scan = bundle["scans"].get("sbom") or {}
-    sbom_path_str = (sbom_scan.get("raw_details") or {}).get("sbom_path")
-    if not sbom_path_str or not Path(sbom_path_str).exists():
+    sbom_details = sbom_scan.get("raw_details") or {}
+    sbom_filename = sbom_details.get("sbom_filename")
+    sbom_root = Config.SBOM_DIR.resolve()
+    sbom_path = None
+    if sbom_filename and Path(sbom_filename).name == sbom_filename:
+        candidate = sbom_root / sbom_filename
+        if not candidate.is_symlink() and candidate.is_file():
+            sbom_path = candidate
+    elif sbom_details.get("sbom_path"):
+        # Existing assessments used an absolute path. Keep downloads working only
+        # when that legacy path resolves inside the configured SBOM directory.
+        candidate = Path(sbom_details["sbom_path"])
+        try:
+            resolved = candidate.resolve(strict=True)
+            if resolved.is_relative_to(sbom_root) and resolved.is_file() and not candidate.is_symlink():
+                sbom_path = resolved
+        except (OSError, RuntimeError):
+            sbom_path = None
+    if sbom_path is None:
         flash("SBOM JSON file is not available for this assessment.", "warning")
         return redirect(url_for("analysis_detail", artifact_id=artifact_id))
-
-    sbom_path = Path(sbom_path_str)
     write_report_audit("sbom_download", artifact_id)
     return send_file(
         str(sbom_path),

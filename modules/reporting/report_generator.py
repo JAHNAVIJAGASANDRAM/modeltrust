@@ -33,7 +33,7 @@ MODULE_LABELS = {
     "configuration_analysis": "Repository Installation and Configuration Analysis",
     "serialization_analysis": "Serialization Safety Analysis (PickleScan)",
     "integrity": "Integrity Verification (SHA-256)",
-    "sbom": "SBOM Generation (Syft)",
+    "sbom": "AI-BOM Generation (CycloneDX)",
 }
 
 
@@ -269,6 +269,42 @@ def generate_pdf_report(assessment_bundle: dict[str, Any]) -> dict[str, str]:
             elements.append(Spacer(1, 3))
             elements.append(ft)
         elements.append(Spacer(1, 5))
+
+    # AI-BOM completeness, provenance retrieval and artifact change tracking are
+    # supply-chain metadata; they are deliberately presented separately from risk.
+    sbom_details = ((scans.get("sbom") or {}).get("raw_details") or {})
+    provenance_details = ((scans.get("provenance") or {}).get("raw_details") or {})
+    integrity_details = ((scans.get("integrity") or {}).get("raw_details") or {})
+    elements.append(_p("3A. AI-BOM, Provenance and Artifact Integrity", h2_style))
+    elements.append(_p(
+        f"AI-BOM completeness: {sbom_details.get('completeness', 'unavailable')}; "
+        f"components: {sbom_details.get('component_count', 'unavailable')}. "
+        f"Completeness describes metadata coverage and is separate from vulnerability risk.", small_style,
+    ))
+    for reason in (sbom_details.get("completeness_reasons") or [])[:8]:
+        elements.append(_p(f"AI-BOM coverage note: {reason}", small_style))
+    elements.append(_p(
+        f"Provenance metadata: {'retrieved' if provenance_details.get('metadata_retrieved') else 'unavailable'} "
+        f"from {provenance_details.get('metadata_source', 'unknown source')}; "
+        f"revision: {provenance_details.get('revision') or 'unavailable'}; "
+        f"assessment timestamp: {provenance_details.get('assessment_timestamp') or 'unavailable'}; "
+        f"latest release: {(provenance_details.get('release_metadata') or [{}])[0].get('tag_name') or 'unavailable'}. "
+        f"Publisher authenticity independently verified: "
+        f"{'yes' if provenance_details.get('publisher_authenticity_verified') else 'no'}.", small_style,
+    ))
+    verification = integrity_details.get("verification") or {}
+    elements.append(_p(
+        f"Artifact integrity manifest: {integrity_details.get('file_count', 'unavailable')} file(s); "
+        f"SHA-256: {integrity_details.get('composite_hash', 'unavailable')}; "
+        f"comparison: {integrity_details.get('comparison', 'unavailable')}. "
+        f"Changed: {len(verification.get('modified_files') or [])}; "
+        f"added: {len(verification.get('added_files') or [])}; "
+        f"removed: {len(verification.get('missing_files') or [])}; "
+        f"unchanged: {len(verification.get('unchanged_files') or [])}. "
+        f"Partial snapshot: {'yes' if integrity_details.get('partial') or integrity_details.get('partial_download') else 'no/unknown'}. "
+        "A repository change is not by itself evidence of malicious tampering.", small_style,
+    ))
+    elements.append(Spacer(1, 5))
 
     # 4. Policy Violations
     elements.append(_p("4. Policy Enforcement Violations", h2_style))

@@ -182,13 +182,15 @@ class ReportAuthorizationTests(unittest.TestCase):
 
     def test_sbom_download_requires_report_access_and_is_audited(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            sbom_path = Path(temp_dir) / "test.json"
+            sbom_dir = Path(temp_dir) / "sboms"
+            sbom_dir.mkdir()
+            sbom_path = sbom_dir / "test.json"
             sbom_path.write_text('{"bomFormat":"CycloneDX"}', encoding="utf-8")
             bundle = {
                 "artifact": {"id": self.artifact_id, "assessment_id": "TEST-1"},
-                "scans": {"sbom": {"raw_details": {"sbom_path": str(sbom_path)}}},
+                "scans": {"sbom": {"raw_details": {"sbom_filename": "test.json"}}},
             }
-            with patch.object(self.module, "get_assessment_full", return_value=bundle):
+            with patch.object(self.module.Config, "SBOM_DIR", sbom_dir), patch.object(self.module, "get_assessment_full", return_value=bundle):
                 response = self.client.get(f"/sbom/{self.artifact_id}/download")
                 self.assertEqual(response.status_code, 200)
                 response.close()
@@ -196,6 +198,15 @@ class ReportAuthorizationTests(unittest.TestCase):
                 denied = self.client.get(f"/sbom/{self.artifact_id}/download")
                 self.assertEqual(denied.status_code, 404)
                 denied.close()
+            traversal_bundle = {
+                "artifact": {"id": self.artifact_id, "assessment_id": "TEST-1"},
+                "scans": {"sbom": {"raw_details": {"sbom_filename": "..\\test.json"}}},
+            }
+            with patch.object(self.module, "get_assessment_full", return_value=traversal_bundle):
+                self._switch_user("owner@example.com")
+                denied_path = self.client.get(f"/sbom/{self.artifact_id}/download")
+                self.assertNotEqual(denied_path.status_code, 200)
+                denied_path.close()
         self.assertIn("sbom_download", self._audit_actions())
 
 

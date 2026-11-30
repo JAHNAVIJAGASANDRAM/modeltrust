@@ -23,10 +23,10 @@
    - Scans Pickle-based artifacts using **PickleScan** without deserializing untrusted files, and recommends safer formats (`safetensors`, `ONNX`).
 6. **Integrity Verification (`modules/integrity/`)**
    - Generates streaming per-file **SHA-256** hashes and a deterministic composite repository SHA-256 digest.
-   - Supports on-demand integrity re-verification to detect tampering or drift.
+   - Compares complete snapshots across assessments and reports changed, added, removed, and unchanged files; partial snapshots are inconclusive.
 7. **SBOM Generation (`modules/sbom/`)**
-   - Integrates **Anchore Syft** to generate CycloneDX JSON SBOMs stored under `storage/sbom_files/`.
-   - Gracefully reports `NOT SCANNED` with installation instructions if Syft is not installed.
+   - Generates a CycloneDX 1.5 AI-BOM with dependency, framework, and model-artifact components, metadata, relationships, and available hashes.
+   - Records completeness separately from security risk and reports unavailable metadata instead of inventing component data.
 8. **Policy Enforcement Engine (`modules/policy_engine/`)**
    - Evaluates all scan results against configurable rules in `config.py` (`Config.POLICY_RULES`) and classifies each artifact as **APPROVE**, **REVIEW**, or **REJECT**.
    - Never auto-approves artifacts when mandatory security checks fail or are `NOT SCANNED`.
@@ -91,7 +91,7 @@ modeltrust/
 
 ### 1. Prerequisites
 - Python **3.11+** (tested on Python 3.13)
-- (Optional, recommended for full SBOM generation) **Anchore Syft** CLI:
+- (Optional) **Anchore Syft** CLI for additional local software inventory:
   - Windows: `winget install Anchore.Syft`
   - macOS: `brew install syft`
   - Linux: `curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh`
@@ -111,7 +111,7 @@ GITHUB_TOKEN=
 HUGGINGFACE_TOKEN=
 # Optional policy tuning: REVIEW or REJECT for non-malicious Pickle formats
 POLICY_UNSAFE_SERIALIZATION_ACTION=REVIEW
-# Set to false only if running without Syft installed
+# Require an AI-BOM before approval; disable only for deployments that allow missing BOMs
 POLICY_REQUIRE_SBOM=true
 ```
 
@@ -141,6 +141,10 @@ For the full assessment application's report ownership field, apply `database/mi
 ### Security scan coverage
 
 Dependency analysis reads Python and npm manifests plus common lockfiles, checks exact versions against OSV.dev, and uses `pip-audit` when available for pinned requirements. Unpinned declarations are reported separately. If vulnerability data cannot be queried, the dependency result is marked **NOT SCANNED** rather than clean. Model artifacts are inspected statically; repository code and downloaded model files are never executed or deserialized. Secret findings and saved scan output redact credential-shaped values. Repository configuration checks inspect scripts and config content without invoking it. Finding records carry scanner/category, normalized severity, location when known, redacted evidence, and remediation guidance.
+
+### AI-BOM, provenance and artifact integrity
+
+Each assessment produces a CycloneDX 1.5 AI-BOM with supported Python/npm dependencies, detected model artifact metadata, available SHA-256 hashes, and dependency relationships. BOM metadata states when versions, repository revision, or local model files are unavailable; completeness is separate from security risk. The assessment stores hosting-platform metadata and its retrieval source/time. Platform metadata and commit-signature status are not equivalent to independent publisher authentication. Repository snapshots are hashed without executing files; later complete snapshots are compared by path and hash to report changed, added, removed, and unchanged files. Partial acquisitions or unreadable files are marked inconclusive. These records use the existing per-assessment scan-results table; no migration is required.
 
 ---
 

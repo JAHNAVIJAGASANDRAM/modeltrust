@@ -8,6 +8,7 @@ Explicitly does NOT assume repository popularity or age establishes trustworthin
 from __future__ import annotations
 
 from datetime import datetime
+from datetime import timezone
 from typing import Any
 
 from utils.logger import get_logger
@@ -24,9 +25,10 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return None
 
 
-def analyze_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
+def analyze_provenance(metadata: dict[str, Any] | None, assessment_timestamp: str | None = None) -> dict[str, Any]:
     """Analyze repository provenance and return structured findings."""
     if not metadata:
+        assessment_timestamp = assessment_timestamp or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         return {
             "module_name": "provenance",
             "status": "NOT SCANNED",
@@ -41,12 +43,24 @@ def analyze_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
                     "recommendation": "Verify network connectivity and repository accessibility before trusting this artifact.",
                 }
             ],
-            "raw_details": {"unverifiable_fields": ["all_metadata"]},
+            "raw_details": {
+                "metadata_retrieved": False, "metadata_source": "unavailable",
+                "assessment_timestamp": assessment_timestamp, "revision": None,
+                "independently_verified": False, "publisher_authenticity_verified": False,
+                "cryptographic_provenance_verified": False,
+                "unverifiable_fields": ["all_metadata"],
+            },
             "tool_name": "ModelTrust Provenance Analyzer",
             "tool_available": True,
         }
 
     platform = metadata.get("platform", "unknown")
+    source = {"github": "GitHub REST API", "huggingface": "Hugging Face Hub API"}.get(str(platform).lower(), "repository metadata provider")
+    commits = metadata.get("commits") or []
+    revision = metadata.get("sha") or metadata.get("commit") or metadata.get("revision")
+    if not revision and commits and isinstance(commits[0], dict):
+        revision = commits[0].get("sha")
+    revision = revision or metadata.get("default_branch")
     owner = metadata.get("owner")
     owner_type = metadata.get("owner_type") or "Unknown"
     owner_profile = metadata.get("owner_profile") or {}
@@ -54,7 +68,6 @@ def analyze_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
     updated_at = metadata.get("updated_at")
     description = (metadata.get("description") or "").strip()
     releases = metadata.get("releases") or []
-    commits = metadata.get("commits") or []
     license_info = metadata.get("license")
     is_archived = bool(metadata.get("archived"))
     is_disabled = bool(metadata.get("disabled"))
@@ -240,11 +253,13 @@ def analyze_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
         overall_severity = "NONE"
         verified = True
 
+    assessment_timestamp = assessment_timestamp or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     summary = (
         f"Provenance analyzed for {platform}:{metadata.get('full_name')}. "
-        f"{len(verified_signals)} verified signal(s), {len(findings)} finding(s), "
+        f"{len(verified_signals)} platform-reported signal(s), {len(findings)} finding(s), "
         f"{len(unverifiable_fields)} unverifiable attribute(s). "
-        "Note: Popularity and repository age are never treated as proof of trustworthiness."
+        "Metadata is retrieved from the hosting API; publisher authenticity is not independently verified. "
+        "Popularity and repository age are not proof of trustworthiness."
     )
 
     return {
@@ -256,6 +271,16 @@ def analyze_provenance(metadata: dict[str, Any] | None) -> dict[str, Any]:
         "findings": findings,
         "raw_details": {
             "platform": platform,
+            "metadata_source": source,
+            "metadata_retrieved": True,
+            "retrieved_at": assessment_timestamp,
+            "assessment_timestamp": assessment_timestamp,
+            "revision": revision,
+            "release_metadata": releases[:10],
+            "publisher_metadata": {"owner": owner, "owner_type": owner_type, "profile": owner_profile},
+            "independently_verified": False,
+            "publisher_authenticity_verified": False,
+            "cryptographic_provenance_verified": False,
             "owner": owner,
             "owner_type": owner_type,
             "created_at": created_at,
