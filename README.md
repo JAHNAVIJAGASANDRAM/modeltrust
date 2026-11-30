@@ -134,6 +134,8 @@ python run.py
 
 New accounts receive the **Developer** role. To assign an existing account another role from a trusted server shell, use `flask --app run.py set-user-role <email> <developer|authorized_user|administrator>`. Registration cannot choose a privileged role. Set a strong `SECRET_KEY` in the server environment; production uses secure session cookies and requires HTTPS. The role migration keeps legacy administrator flags intact.
 
+Administrators can use `/admin/` to review system and assessment status, manage account roles and active status, grant or revoke report access, review failed sign-in activity, and inspect administrative/report access audit events. Administrative pages and actions require the administrator role on the server. The admin application migration adds account active status, admin audit records, and failed-login security events; apply it with the authentication database migration command above before serving the updated application. The migration is not run automatically at startup.
+
 For the full assessment application's report ownership field, apply `database/migrations/002_report_authorization.sql` once to the configured `MODELTRUST_DB_PATH` database (default: `database/modeltrust.db`) after taking a backup. Startup does not apply this migration. Existing assessments without an authenticated owner are administrator-only until access is explicitly granted. Report grants and report access audit events are stored in the authenticated account database.
 
 ---

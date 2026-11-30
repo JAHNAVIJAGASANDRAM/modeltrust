@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Repository Monitoring — ModelTrust{% endblock %}
+{% block page_heading %}Repository Monitoring{% endblock %}
+{% block page_subheading %}Submission metadata and assessment progress{% endblock %}
+{% block content %}
+<div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Assessment</th><th>Repository</th><th>Platform</th><th>Status</th><th>Submitted</th><th>Completed</th></tr></thead><tbody>
+{% for item in repositories %}<tr><td>{{ item.assessment_id }}</td><td>{{ item.owner }}/{{ item.repo_name }}</td><td>{{ item.platform }}</td><td><span class="badge text-bg-secondary">{{ item.status }}</span></td><td>{{ item.submitted_at }}</td><td>{{ item.completed_at or '—' }}</td></tr>{% else %}<tr><td colspan="6" class="text-secondary">No submissions recorded.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

@@ -15,6 +15,7 @@ class User(UserMixin, db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(256), nullable=False)
     role = db.Column(db.String(24), nullable=False, default="developer")
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default="1")
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     # Retained for compatibility with databases created before role based access.
     is_admin = db.Column(db.Boolean, default=False)

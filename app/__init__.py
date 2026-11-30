@@ -26,18 +26,20 @@ def create_app(config_name: str | None = None) -> Flask:
     csrf.init_app(app)
 
     # Import models so Migrate sees them
-    from app.models import user, submission, scan_result, report_access  # noqa: F401
+    from app.models import user, submission, scan_result, report_access, admin  # noqa: F401
 
     # Register blueprints
     from app.auth import auth_bp
     from app.dashboard import dashboard_bp
     from app.submissions import submissions_bp
     from app.api import api_bp
+    from app.admin import admin_bp
 
     app.register_blueprint(auth_bp, url_prefix="/auth")
     app.register_blueprint(dashboard_bp, url_prefix="/")
     app.register_blueprint(submissions_bp, url_prefix="/submissions")
     app.register_blueprint(api_bp, url_prefix="/api/v1")
+    app.register_blueprint(admin_bp, url_prefix="/admin")
 
     @app.cli.command("set-user-role")
     @click.argument("email")

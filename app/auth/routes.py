@@ -9,6 +9,7 @@ from app.auth.forms import RegistrationForm, LoginForm
 from app.models.user import User
 from app.extensions import db
 from sqlalchemy import func
+from app.admin.audit import record_failed_login
 
 
 def _authenticated_landing_url() -> str:
@@ -49,13 +50,14 @@ def login():
     if form.validate_on_submit():
         email = form.email.data.strip().lower()
         user = User.query.filter(func.lower(User.email) == email).first()
-        if user and user.check_password(form.password.data):
+        if user and user.is_active and user.check_password(form.password.data):
             session.clear()
             session.permanent = True
             login_user(user, remember=form.remember.data)
             next_page = _safe_next_url(request.args.get("next"))
             flash(f"Welcome back, {user.username}!", "success")
             return redirect(next_page or _authenticated_landing_url())
+        record_failed_login(email)
         flash("Invalid email or password.", "danger")
     return render_template("auth/login.html", form=form, title="Sign In")
 

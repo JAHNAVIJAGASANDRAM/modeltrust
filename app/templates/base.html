@@ -36,6 +36,9 @@
             </a>
           </li>
         {% endif %}
+        {% if current_user.has_role('administrator') %}
+        <li class="nav-item"><a class="nav-link" href="{{ url_for('admin.dashboard') }}"><i class="bi bi-gear-wide-connected me-1"></i>Admin Application</a></li>
+        {% endif %}
         {% endif %}
       </ul>
       <ul class="navbar-nav ms-auto">

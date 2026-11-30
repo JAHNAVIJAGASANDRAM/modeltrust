@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Audit Log — ModelTrust{% endblock %}
+{% block page_heading %}Audit Log{% endblock %}
+{% block page_subheading %}Recent account, permission, report access, and administrative events{% endblock %}
+{% block content %}
+<div class="table-responsive"><table class="table table-hover"><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Report</th><th>Details</th></tr></thead><tbody>{% for entry in entries %}<tr><td>{{ entry.created_at }}</td><td>{{ entry.actor }}</td><td>{{ entry.action }}</td><td>{{ entry.target }}</td><td>{{ entry.artifact_id or '—' }}</td><td>{{ entry.details }}</td></tr>{% else %}<tr><td colspan="6" class="text-secondary">No audit events recorded.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

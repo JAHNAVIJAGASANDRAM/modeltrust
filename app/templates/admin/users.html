@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}User Management — ModelTrust{% endblock %}
+{% block page_heading %}User Management{% endblock %}
+{% block page_subheading %}Review account status and assign application roles{% endblock %}
+{% block content %}
+<form method="get" class="row g-2 mb-3"><div class="col-md-6"><input class="form-control" name="q" value="{{ query }}" maxlength="120" placeholder="Search username or email"></div><div class="col-md-3"><select class="form-select" name="role"><option value="">All roles</option>{% for item in roles %}<option value="{{ item }}" {% if role_filter == item %}selected{% endif %}>{{ item|replace('_',' ')|title }}</option>{% endfor %}</select></div><div class="col-md-2"><button class="btn btn-primary">Filter</button></div></form>
+<div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Created</th><th>Manage</th></tr></thead><tbody>
+{% for account in users %}<tr><td>{{ account.username }}<div class="small text-secondary">{{ account.email }}</div></td><td>{{ account.role|replace('_',' ')|title }}</td><td>{% if account.is_active %}<span class="badge text-bg-success">Active</span>{% else %}<span class="badge text-bg-secondary">Disabled</span>{% endif %}</td><td>{{ account.created_at }}</td><td><div class="d-flex flex-wrap gap-2">
+<form method="post" action="{{ url_for('admin.update_user_role', user_id=account.id) }}" class="d-flex gap-1"><input type="hidden" name="csrf_token" value="{{ csrf_token() if csrf_token is callable else csrf_token }}"><select class="form-select form-select-sm" name="role" aria-label="Role for {{ account.username }}">{% for item in roles %}<option value="{{ item }}" {% if item == account.role %}selected{% endif %}>{{ item|replace('_',' ')|title }}</option>{% endfor %}</select><button class="btn btn-sm btn-outline-primary">Set role</button></form>
+<form method="post" action="{{ url_for('admin.update_user_status', user_id=account.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() if csrf_token is callable else csrf_token }}"><input type="hidden" name="active" value="{{ 'false' if account.is_active else 'true' }}"><button class="btn btn-sm btn-outline-warning">{{ 'Disable' if account.is_active else 'Enable' }}</button></form>
+</div></td></tr>{% else %}<tr><td colspan="5" class="text-secondary">No accounts match this filter.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

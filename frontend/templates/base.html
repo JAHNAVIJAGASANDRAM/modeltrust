@@ -41,6 +41,11 @@
         <a class="nav-link mt-nav-link {% if active_page == 'registry' %}active{% endif %}" href="{{ url_for('registry') }}">
           <i class="bi bi-patch-check me-2"></i>Trusted Registry
         </a>
+        {% if current_user.is_authenticated and current_user.has_role('administrator') %}
+        <a class="nav-link mt-nav-link {% if request.blueprint == 'admin' %}active{% endif %}" href="{{ url_for('admin.dashboard') }}">
+          <i class="bi bi-gear-wide-connected me-2"></i>Admin Application
+        </a>
+        {% endif %}
       </nav>
 
       <div class="p-3 border-top border-secondary-subtle small text-secondary">

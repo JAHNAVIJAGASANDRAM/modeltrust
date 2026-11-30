@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Suspicious Activity — ModelTrust{% endblock %}
+{% block page_heading %}Suspicious Activity{% endblock %}
+{% block page_subheading %}Recent failed sign-in attempts and repeated source addresses{% endblock %}
+{% block content %}
+<section class="card mb-4"><div class="card-header">Sources with at least five failed sign-ins in 15 minutes</div><div class="card-body">{% for ip, count in suspicious_ips %}<div>{{ ip }} <span class="badge text-bg-warning">{{ count }} attempts</span></div>{% else %}<span class="text-secondary">No source met this threshold.</span>{% endfor %}</div></section>
+<div class="table-responsive"><table class="table table-hover"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Identity fingerprint</th><th>Source IP</th></tr></thead><tbody>{% for event in events %}<tr><td>{{ event.created_at }}</td><td>{{ event.event_type }}</td><td><code>{{ event.identity_fingerprint[:16] }}…</code></td><td>{{ event.ip_address or '—' }}</td></tr>{% else %}<tr><td colspan="4" class="text-secondary">No security events recorded.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

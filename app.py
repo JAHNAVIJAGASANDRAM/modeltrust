@@ -31,6 +31,7 @@ from config import Config
 from app.config import config as auth_config
 from app.extensions import db as auth_db, login_manager, migrate, csrf
 from app.auth import auth_bp
+from app.admin import admin_bp
 from app.auth.permissions import roles_required
 from app.models import User, ReportPermission
 from app.reports.authorization import (
@@ -97,6 +98,7 @@ app.jinja_loader = ChoiceLoader(
     [app.jinja_loader, FileSystemLoader(str(Config.BASE_DIR / "app" / "templates"))]
 )
 app.register_blueprint(auth_bp, url_prefix="/auth")
+app.register_blueprint(admin_bp, url_prefix="/admin")
 
 
 @app.context_processor

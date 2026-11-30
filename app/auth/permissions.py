@@ -14,6 +14,8 @@ def roles_required(*roles: str):
         @wraps(view)
         @login_required
         def wrapped(*args, **kwargs):
+            if not current_user.is_active:
+                abort(403)
             if not current_user.has_role(*roles):
                 abort(403)
             return view(*args, **kwargs)
