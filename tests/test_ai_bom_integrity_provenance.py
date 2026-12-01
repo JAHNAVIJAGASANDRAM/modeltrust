@@ -12,10 +12,12 @@ from modules.integrity.hash_generator import (
     compare_hashes,
     compute_directory_hashes,
     generate_integrity_report,
+    verify_artifact_integrity,
 )
 from modules.provenance.provenance_analyzer import analyze_provenance
 from modules.reporting.report_generator import generate_pdf_report
-from modules.sbom.sbom_generator import generate_sbom, validate_cyclonedx_bom
+from modules.dependency_analysis.dependency_scanner import discover_dependencies
+from modules.sbom.sbom_generator import _component_ref, generate_sbom, validate_cyclonedx_bom
 
 
 class AIBomIntegrityProvenanceTests(unittest.TestCase):
@@ -49,12 +51,122 @@ class AIBomIntegrityProvenanceTests(unittest.TestCase):
         self.assertTrue(any(c["name"] == "torch" and c.get("version") == "2.2.0" for c in bom["components"]))
         model = next(c for c in bom["components"] if c["name"] == "weights.safetensors")
         self.assertEqual(model["hashes"][0]["content"], hashlib.sha256(model_data).hexdigest())
-        self.assertTrue(any(rel["ref"] == bom["metadata"]["component"]["bom-ref"] and model["bom-ref"] in rel["dependsOn"] for rel in bom["dependencies"]))
+        self.assertEqual(result["raw_details"]["relationship_status"], "declared_in_source_not_independently_verified")
+        self.assertFalse(any(model["bom-ref"] in rel.get("dependsOn", []) for rel in bom["dependencies"]))
         props = {item["name"]: item["value"] for item in bom["metadata"]["component"]["properties"]}
         self.assertEqual(props["modeltrust:provenance-cryptographically-verified"], "false")
         self.assertEqual(props["modeltrust:ai-bom-completeness"], result["raw_details"]["completeness"])
         self.assertFalse(Path(result["raw_details"].get("sbom_path", "")).is_absolute())
         self.assertIn(result["raw_details"]["completeness"], {"complete", "partial"})
+
+    def test_official_cyclonedx_schema_accepts_valid_and_rejects_invalid_documents(self):
+        repo = self.root / "schema-repo"
+        repo.mkdir()
+        (repo / "requirements.txt").write_text("requests==2.32.0\n", encoding="utf-8")
+        with patch.object(Config, "SBOM_DIR", self.root / "schema-sbom"):
+            result = generate_sbom(repo, "SCHEMA-1", metadata={
+                "repository_url": "https://github.com/acme/model", "default_branch": "main", "platform": "github",
+            })
+            bom = json.loads((self.root / "schema-sbom" / result["raw_details"]["sbom_filename"]).read_text(encoding="utf-8"))
+        valid, errors = validate_cyclonedx_bom(bom)
+        self.assertTrue(valid, errors)
+        self.assertEqual(result["raw_details"]["validation_mode"], "official CycloneDX 1.5 JSON Schema")
+        invalid = dict(bom)
+        invalid["notAValidCycloneDXField"] = True
+        valid, errors = validate_cyclonedx_bom(invalid)
+        self.assertFalse(valid)
+        self.assertTrue(errors)
+
+    def test_package_urls_use_supported_ecosystems_and_reject_unsupported_ones(self):
+        self.assertEqual(_component_ref("PyPI", "My_Package", "1.2.3"), "pkg:pypi/my-package@1.2.3")
+        self.assertEqual(_component_ref("npm", "@scope/pkg", "2.0.0"), "pkg:npm/%40scope/pkg@2.0.0")
+        self.assertEqual(_component_ref("conda", "numpy", "1.26.4"), "pkg:conda/numpy@1.26.4")
+        self.assertIsNone(_component_ref("cargo", "serde", "1.0.0"))
+        conda_repo = self.root / "conda-repo"
+        conda_repo.mkdir()
+        (conda_repo / "environment.yml").write_text(
+            "name: fixture\ndependencies:\n  - conda-forge::numpy=1.26.4\n  - pip:\n      - requests==2.32.0\n", encoding="utf-8",
+        )
+        packages = discover_dependencies(conda_repo)["dependencies"]
+        ecosystems = {(item["name"], item["ecosystem"]) for item in packages}
+        self.assertIn(("numpy", "conda"), ecosystems)
+        self.assertIn(("requests", "PyPI"), ecosystems)
+
+    def test_lockfile_relationships_are_preserved_without_inventing_missing_edges(self):
+        repo = self.root / "graph-repo"
+        repo.mkdir()
+        (repo / "package-lock.json").write_text(json.dumps({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "sample", "dependencies": {"alpha": "1.0.0"}},
+                "node_modules/alpha": {"version": "1.0.0", "dependencies": {"beta": "^2.0.0"}},
+                "node_modules/beta": {"version": "2.1.0"},
+            },
+        }), encoding="utf-8")
+        (repo / "uv.lock").write_text(
+            'version = 1\n[[package]]\nname = "parent"\nversion = "1.0.0"\ndependencies = [{ name = "child" }]\n'
+            '[[package]]\nname = "child"\nversion = "2.0.0"\n', encoding="utf-8",
+        )
+        result = discover_dependencies(repo)
+        self.assertEqual(result["relationship_status"], "declared_in_source")
+        npm_relationships = [edge for edge in result["relationships"] if edge["source"] == "package-lock.json"]
+        uv_relationships = [edge for edge in result["relationships"] if edge["source"] == "uv.lock"]
+        self.assertEqual(len(npm_relationships), 2)
+        self.assertEqual(len(uv_relationships), 1)
+        self.assertEqual((uv_relationships[0]["from"]["name"], uv_relationships[0]["to"]["name"]), ("parent", "child"))
+        self.assertFalse(any(edge["independently_verified"] for edge in result["relationships"]))
+        with patch.object(Config, "SBOM_DIR", self.root / "graph-sbom"):
+            bom_result = generate_sbom(repo, "GRAPH-1", metadata={
+                "repository_url": "https://github.com/acme/model", "default_branch": "main", "platform": "github",
+            })
+        bom = json.loads((self.root / "graph-sbom" / bom_result["raw_details"]["sbom_filename"]).read_text(encoding="utf-8"))
+        root_ref = bom["metadata"]["component"]["bom-ref"]
+        refs = {component["name"]: component["bom-ref"] for component in bom["components"]}
+        graph = {item["ref"]: set(item.get("dependsOn") or []) for item in bom["dependencies"]}
+        self.assertEqual(graph[root_ref], {refs["alpha"]})
+        self.assertEqual(graph[refs["alpha"]], {refs["beta"]})
+        self.assertNotIn(refs["beta"], graph[root_ref])
+        self.assertEqual(graph[refs["parent"]], {refs["child"]})
+        self.assertEqual(bom_result["raw_details"]["relationship_counts"]["inferred"], 0)
+
+    def test_unsupported_ecosystem_is_explicit_without_a_false_purl(self):
+        repo = self.root / "unsupported"
+        repo.mkdir()
+        with patch.object(Config, "SBOM_DIR", self.root / "unsupported-sbom"):
+            result = generate_sbom(repo, "UNSUPPORTED-1", metadata={
+                "repository_url": "https://github.com/acme/model", "default_branch": "main",
+            }, dependency_result={"raw_details": {"dependencies": [
+                {"name": "serde", "ecosystem": "cargo", "version": "1.0.0"},
+            ]}})
+        bom = json.loads((self.root / "unsupported-sbom" / result["raw_details"]["sbom_filename"]).read_text(encoding="utf-8"))
+        component = next(item for item in bom["components"] if item["name"] == "serde")
+        self.assertNotIn("purl", component)
+        self.assertTrue(any(item["name"] == "modeltrust:purl-status" for item in component["properties"]))
+
+    def test_ambiguous_lockfile_relationship_is_not_inferred(self):
+        repo = self.root / "ambiguous-graph"
+        repo.mkdir()
+        (repo / "package-lock.json").write_text(json.dumps({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"alpha": "1.0.0"}},
+                "node_modules/alpha": {"version": "1.0.0", "dependencies": {"shared": "*"}},
+                "node_modules/shared": {"version": "1.0.0"},
+                "node_modules/nested/node_modules/shared": {"version": "2.0.0"},
+            },
+        }), encoding="utf-8")
+        discovery = discover_dependencies(repo)
+        ambiguous = next(edge for edge in discovery["relationships"] if edge["to"]["name"] == "shared")
+        self.assertEqual(ambiguous["mapping_status"], "unresolved_or_ambiguous")
+        with patch.object(Config, "SBOM_DIR", self.root / "ambiguous-sbom"):
+            result = generate_sbom(repo, "AMBIGUOUS-1", metadata={
+                "repository_url": "https://github.com/acme/model", "default_branch": "main",
+            })
+        bom = json.loads((self.root / "ambiguous-sbom" / result["raw_details"]["sbom_filename"]).read_text(encoding="utf-8"))
+        refs = {item["name"]: item["bom-ref"] for item in bom["components"]}
+        graph = {item["ref"]: set(item.get("dependsOn") or []) for item in bom["dependencies"]}
+        self.assertNotIn(refs["shared"], graph.get(refs["alpha"], set()))
+        self.assertEqual(result["raw_details"]["relationship_status"], "partially_mapped")
 
     def test_missing_metadata_is_marked_partial_not_invented(self):
         repo = self.root / "repo"
@@ -124,9 +236,52 @@ class AIBomIntegrityProvenanceTests(unittest.TestCase):
         self.assertTrue(report["raw_details"]["partial"])
         self.assertFalse(report["raw_details"].get("verification"))
         self.assertNotIn(str(repo), json.dumps(report))
+        def denied_directory_walk(top, topdown=True, followlinks=False, onerror=None):
+            error = PermissionError("private directory")
+            error.filename = str(Path(top) / "blocked")
+            if onerror:
+                onerror(error)
+            return iter(())
+
+        with patch("modules.integrity.hash_generator.os.walk", denied_directory_walk):
+            directory_report = generate_integrity_report(repo)
+        self.assertEqual(directory_report["status"], "WARNING")
+        self.assertTrue(directory_report["raw_details"]["partial"])
+        self.assertTrue(directory_report["raw_details"]["inaccessible_directories"])
         clean = generate_integrity_report(repo, partial_download=True)
         self.assertEqual(clean["status"], "WARNING")
         self.assertIn("inconclusive", clean["summary"])
+
+    def test_verify_reports_symlinks_as_inconclusive_and_handles_unusual_names(self):
+        repo = self.root / "symlink-repo"
+        repo.mkdir()
+        unusual_name = "space # unicode-ü.bin"
+        (repo / unusual_name).write_bytes(b"safe fixture")
+        baseline = compute_directory_hashes(repo)
+        result = verify_artifact_integrity(repo, baseline["composite_hash"], baseline["file_hashes"])
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(result["unchanged_files"], [unusual_name])
+        original_is_symlink = Path.is_symlink
+
+        def mark_symlink(path):
+            return path.name == "link.bin" or original_is_symlink(path)
+
+        (repo / "link.bin").write_bytes(b"must not count as complete")
+        with patch.object(Path, "is_symlink", mark_symlink):
+            incomplete = verify_artifact_integrity(repo, baseline["composite_hash"], baseline["file_hashes"])
+        self.assertEqual(incomplete["status"], "INCONCLUSIVE")
+        self.assertFalse(incomplete["verified"])
+
+    def test_path_traversal_in_stored_integrity_manifest_is_inconclusive(self):
+        repo = self.root / "path-repo"
+        repo.mkdir()
+        (repo / "model.bin").write_bytes(b"artifact")
+        current = compute_directory_hashes(repo)
+        result = verify_artifact_integrity(repo, current["composite_hash"], {"../outside.bin": "0" * 64})
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertNotIn(str(self.root), json.dumps(result))
+        invalid_digest = verify_artifact_integrity(repo, current["composite_hash"], {"model.bin": "not-a-sha256"})
+        self.assertEqual(invalid_digest["status"], "INCONCLUSIVE")
 
     def test_provenance_separates_api_metadata_from_independent_verification(self):
         result = analyze_provenance({

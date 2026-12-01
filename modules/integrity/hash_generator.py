@@ -7,12 +7,21 @@ and supports re-verifying stored artifacts to detect modification or tampering.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
+import os
+import re
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from utils.logger import get_logger
 
 logger = get_logger("modeltrust.integrity")
+
+
+def _safe_relative_name(value: Any) -> bool:
+    text = str(value or "")
+    posix = PurePosixPath(text.replace("\\", "/"))
+    windows = PureWindowsPath(text)
+    return bool(text) and not posix.is_absolute() and not windows.is_absolute() and not windows.drive and ".." not in posix.parts
 
 
 def compute_file_sha256(file_path: Path) -> str:
@@ -39,33 +48,60 @@ def compute_directory_hashes(repo_dir: Path) -> dict[str, Any]:
     file_hashes: dict[str, str] = {}
     file_entries: list[dict[str, Any]] = []
     inaccessible_files: list[dict[str, str]] = []
+    inaccessible_directories: list[dict[str, str]] = []
     skipped_symlinks = 0
     total_bytes = 0
 
-    for path in sorted(repo_dir.rglob("*")):
+    def on_walk_error(error: OSError) -> None:
+        name = getattr(error, "filename", None)
         try:
-            if path.is_symlink():
-                skipped_symlinks += 1
-                continue
-            if not path.is_file():
-                continue
-            rel = str(path.relative_to(repo_dir)).replace("\\", "/")
-            size = path.stat().st_size
-            digest = compute_file_sha256(path)
-        except OSError as exc:
+            rel = str(Path(name).relative_to(repo_dir)).replace("\\", "/") if name else "."
+        except (ValueError, TypeError):
+            rel = "unknown"
+        inaccessible_directories.append({"directory": rel, "reason": type(error).__name__})
+
+    for directory, dirnames, filenames in os.walk(repo_dir, topdown=True, followlinks=False, onerror=on_walk_error):
+        safe_dirs = []
+        for name in sorted(dirnames):
+            child_dir = Path(directory) / name
             try:
+                if child_dir.is_symlink():
+                    skipped_symlinks += 1
+                    continue
+            except OSError as exc:
+                inaccessible_directories.append({
+                    "directory": str(child_dir.relative_to(repo_dir)).replace("\\", "/"),
+                    "reason": type(exc).__name__,
+                })
+                continue
+            safe_dirs.append(name)
+        dirnames[:] = safe_dirs
+        for name in sorted(filenames):
+            path = Path(directory) / name
+            try:
+                if path.is_symlink():
+                    skipped_symlinks += 1
+                    continue
+                if not path.is_file():
+                    continue
                 rel = str(path.relative_to(repo_dir)).replace("\\", "/")
-            except ValueError:
-                rel = "unknown"
-            inaccessible_files.append({"file": rel, "reason": type(exc).__name__})
-            continue
-        total_bytes += size
-        file_hashes[rel] = digest
-        file_entries.append({
-            "file": rel,
-            "sha256": digest,
-            "size_bytes": size,
-        })
+                if not _safe_relative_name(rel):
+                    inaccessible_files.append({"file": "[unsafe relative path]", "reason": "UnsafePath"})
+                    continue
+                size = path.stat().st_size
+                digest = compute_file_sha256(path)
+            except OSError as exc:
+                try:
+                    rel = str(path.relative_to(repo_dir)).replace("\\", "/")
+                    if not _safe_relative_name(rel):
+                        rel = "[unsafe relative path]"
+                except ValueError:
+                    rel = "unknown"
+                inaccessible_files.append({"file": rel, "reason": type(exc).__name__})
+                continue
+            total_bytes += size
+            file_hashes[rel] = digest
+            file_entries.append({"file": rel, "sha256": digest, "size_bytes": size})
 
     manifest_hasher = hashlib.sha256()
     for rel in sorted(file_hashes.keys()):
@@ -79,8 +115,9 @@ def compute_directory_hashes(repo_dir: Path) -> dict[str, Any]:
         "file_hashes": file_hashes,
         "file_entries": file_entries,
         "inaccessible_files": inaccessible_files,
+        "inaccessible_directories": inaccessible_directories,
         "skipped_symlink_count": skipped_symlinks,
-        "partial": bool(inaccessible_files or skipped_symlinks),
+        "partial": bool(inaccessible_files or inaccessible_directories or skipped_symlinks),
     }
 
 
@@ -92,8 +129,8 @@ def generate_integrity_report(
 ) -> dict[str, Any]:
     """
     Generate SHA-256 integrity hashes for repository artifacts.
-    If expected_composite_hash or expected_file_hashes are supplied, verifies against them
-    and marks status FAIL upon any mismatch/tampering.
+    If expected hashes are supplied, compare them with a complete snapshot. Differences
+    are reported as repository changes; partial snapshots remain inconclusive.
     """
     try:
         current = compute_directory_hashes(repo_dir)
@@ -101,20 +138,41 @@ def generate_integrity_report(
         logger.error("Integrity hashing failed (%s).", type(exc).__name__)
         return {
             "module_name": "integrity",
-            "status": "FAIL",
-            "severity": "CRITICAL",
-            "summary": "Integrity hashing could not complete because the repository snapshot was unavailable.",
+            "status": "WARNING",
+            "severity": "LOW",
+            "summary": "Integrity result is inconclusive because the repository snapshot could not be read.",
             "findings": [
                 {
-                    "title": "Artifact Integrity Computation Failed",
-                    "severity": "CRITICAL",
+                    "title": "Artifact Integrity Snapshot Unavailable",
+                    "severity": "LOW",
                     "description": "The snapshot could not be read completely; no integrity verification is claimed.",
                     "recommendation": "Re-acquire repository files and verify storage accessibility.",
                 }
             ],
-            "raw_details": {"error_type": type(exc).__name__},
+            "raw_details": {"error_type": type(exc).__name__, "partial": True, "verification_status": "INCONCLUSIVE"},
             "tool_name": "SHA-256 Cryptographic Hasher",
             "tool_available": True,
+        }
+
+    # Do not claim a complete result when acquisition skipped files, even if
+    # that left no regular file to hash.
+    if current.get("partial") or partial_download:
+        return {
+            "module_name": "integrity",
+            "status": "WARNING",
+            "severity": "LOW",
+            "summary": (f"Partial artifact integrity manifest: hashed {current['file_count']} file(s); "
+                        f"{len(current['inaccessible_files'])} inaccessible and "
+                        f"{len(current['inaccessible_directories'])} inaccessible directory(ies); "
+                        f"{current['skipped_symlink_count']} symlink(s) skipped; "
+                        f"acquisition partial={bool(partial_download)}. Comparison is inconclusive."),
+            "findings": [{
+                "title": "Artifact Integrity Coverage Is Partial", "severity": "LOW",
+                "description": "One or more files could not be safely hashed; this is not a clean verification.",
+                "recommendation": "Re-acquire the snapshot with readable regular files before comparing integrity.",
+            }],
+            "raw_details": {**current, "partial_download": bool(partial_download), "comparison": "inconclusive due to partial acquisition or unreadable files", "verification_status": "INCONCLUSIVE"},
+            "tool_name": "SHA-256 Cryptographic Hasher", "tool_available": True,
         }
 
     if current["file_count"] == 0:
@@ -134,25 +192,6 @@ def generate_integrity_report(
             "raw_details": current,
             "tool_name": "SHA-256 Cryptographic Hasher",
             "tool_available": True,
-        }
-
-    # Do not compare an incomplete snapshot: omitted files would look removed.
-    if current.get("partial") or partial_download:
-        return {
-            "module_name": "integrity",
-            "status": "WARNING",
-            "severity": "LOW",
-            "summary": (f"Partial artifact integrity manifest: hashed {current['file_count']} file(s); "
-                        f"{len(current['inaccessible_files'])} inaccessible and "
-                        f"{current['skipped_symlink_count']} symlink(s) skipped; "
-                        f"acquisition partial={bool(partial_download)}. Comparison is inconclusive."),
-            "findings": [{
-                "title": "Artifact Integrity Coverage Is Partial", "severity": "LOW",
-                "description": "One or more files could not be safely hashed; this is not a clean verification.",
-                "recommendation": "Re-acquire the snapshot with readable regular files before comparing integrity.",
-            }],
-            "raw_details": {**current, "partial_download": bool(partial_download), "comparison": "inconclusive due to partial acquisition or unreadable files"},
-            "tool_name": "SHA-256 Cryptographic Hasher", "tool_available": True,
         }
 
     # Optional comparison against previously recorded hashes
@@ -252,6 +291,15 @@ def compare_hashes(
 
     curr_map = current.get("file_hashes") or {}
     if expected_file_hashes is not None:
+        if (not isinstance(expected_file_hashes, dict)
+                or any(not _safe_relative_name(rel) for rel in expected_file_hashes)
+                or any(not re.fullmatch(r"[0-9a-fA-F]{64}", str(digest)) for digest in expected_file_hashes.values())):
+            return {
+                "verified": False, "inconclusive": True, "composite_match": False,
+                "expected_composite_hash": expected_composite_hash,
+                "current_composite_hash": current.get("composite_hash"),
+                "modified_files": [], "missing_files": [], "added_files": [], "unchanged_files": [],
+            }
         for rel, exp_hash in expected_file_hashes.items():
             if rel not in curr_map:
                 missing.append(rel)
@@ -268,10 +316,20 @@ def compare_hashes(
         if expected_composite_hash is None
         else (current.get("composite_hash") == expected_composite_hash)
     )
+    if expected_composite_hash is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", str(expected_composite_hash)):
+        return {
+            "verified": False, "inconclusive": True, "composite_match": False,
+            "expected_composite_hash": expected_composite_hash,
+            "current_composite_hash": current.get("composite_hash"),
+            "modified_files": [], "missing_files": [], "added_files": [], "unchanged_files": [],
+        }
     verified = composite_match and not modified and not missing and not added
+    if current.get("partial"):
+        verified = False
 
     return {
         "verified": verified,
+        "inconclusive": bool(current.get("partial")),
         "composite_match": composite_match,
         "expected_composite_hash": expected_composite_hash,
         "current_composite_hash": current.get("composite_hash"),
@@ -292,8 +350,9 @@ def verify_artifact_integrity(
     if not path.exists():
         return {
             "verified": False,
-            "status": "FAIL",
-            "reason": "Stored artifact directory is unavailable.",
+            "inconclusive": True,
+            "status": "INCONCLUSIVE",
+            "reason": "Stored artifact directory is unavailable; no integrity conclusion is possible.",
             "modified_files": [],
             "missing_files": [],
             "added_files": [],
@@ -302,8 +361,30 @@ def verify_artifact_integrity(
             "current_composite_hash": None,
         }
 
-    current = compute_directory_hashes(path)
+    try:
+        current = compute_directory_hashes(path)
+    except OSError as exc:
+        return {
+            "verified": False, "inconclusive": True, "status": "INCONCLUSIVE",
+            "reason": f"Stored artifact directory could not be read ({type(exc).__name__}); no integrity conclusion is possible.",
+            "modified_files": [], "missing_files": [], "added_files": [], "unchanged_files": [],
+            "expected_composite_hash": expected_composite_hash, "current_composite_hash": None,
+        }
+    if current.get("partial") or current.get("file_count", 0) == 0:
+        return {
+            "verified": False, "inconclusive": True, "status": "INCONCLUSIVE",
+            "reason": (f"Snapshot is incomplete: {len(current.get('inaccessible_files') or [])} inaccessible file(s), "
+                       f"{len(current.get('inaccessible_directories') or [])} inaccessible directory(ies), "
+                       f"{current.get('skipped_symlink_count', 0)} symlink(s) skipped; no integrity conclusion is possible."),
+            "modified_files": [], "missing_files": [], "added_files": [], "unchanged_files": [],
+            "expected_composite_hash": expected_composite_hash,
+            "current_composite_hash": current.get("composite_hash"),
+        }
     result = compare_hashes(current, expected_composite_hash, expected_file_hashes)
+    if result.get("inconclusive"):
+        result["status"] = "INCONCLUSIVE"
+        result["reason"] = "Stored comparison manifest contains an unsafe relative path; no integrity conclusion is possible."
+        return result
     if result["verified"]:
         result["status"] = "VERIFIED"
         result["reason"] = "All SHA-256 artifact hashes match the certified baseline."

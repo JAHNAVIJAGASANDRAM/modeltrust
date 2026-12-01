@@ -150,11 +150,17 @@ def _parse_environment_yml(path: Path) -> list[dict[str, Any]]:
 
     for item in data.get("dependencies") or []:
         if isinstance(item, str):
-            # Conda style: pkg=1.2.3 or pkg==1.2.3
-            spec_str = re.sub(r"(?<![=<>!~])=(?!=)", "==", item, count=1)
-            parsed = _parse_pep508_spec(spec_str)
-            if parsed and parsed["normalized_name"] != "python":
-                deps.append(parsed)
+            # Conda declarations have a distinct ecosystem and must not be
+            # mislabeled as PyPI packages in vulnerability queries or purls.
+            conda_spec = re.sub(r"^[A-Za-z0-9._-]+::", "", item.strip())
+            match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*(?:==|=|>=|<=|>|<)\s*([A-Za-z0-9.*+_-]+))?", conda_spec)
+            if match and match.group(1).lower() != "python":
+                name, version = match.groups()
+                deps.append({
+                    "name": name, "normalized_name": _normalize_pkg_name(name),
+                    "specifier": f"=={version}" if version else "unpinned",
+                    "version": version, "ecosystem": "conda",
+                })
         elif isinstance(item, dict) and isinstance(item.get("pip"), list):
             for pip_dep in item["pip"]:
                 if isinstance(pip_dep, str):
@@ -162,6 +168,138 @@ def _parse_environment_yml(path: Path) -> list[dict[str, Any]]:
                     if parsed:
                         deps.append(parsed)
     return deps
+
+
+def _npm_lock_relationships(path: Path) -> list[dict[str, Any]]:
+    """Extract only edges explicitly present in package-lock/npm-shrinkwrap data."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    relationships: list[dict[str, Any]] = []
+
+    def descriptor(name: str, entry: Any) -> dict[str, Any] | None:
+        if not isinstance(entry, dict) or not entry.get("version"):
+            return None
+        return {"ecosystem": "npm", "name": name, "version": str(entry["version"])}
+
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        package_descriptors: dict[str, dict[str, Any]] = {}
+        for package_path, entry in packages.items():
+            if not package_path or not isinstance(entry, dict) or "node_modules/" not in package_path:
+                continue
+            name = package_path.rsplit("node_modules/", 1)[-1]
+            item = descriptor(name, entry)
+            if item:
+                package_descriptors[package_path] = item
+                by_name.setdefault(name, []).append(item)
+
+        def add_edges(parent: dict[str, Any] | None, mapping: Any) -> None:
+            if not isinstance(mapping, dict):
+                return
+            for child_name in mapping:
+                matches = by_name.get(str(child_name), [])
+                child = matches[0] if len(matches) == 1 else {
+                    "ecosystem": "npm", "name": str(child_name), "version": None,
+                }
+                relationships.append({
+                    "from": parent, "to": child, "source": path.name,
+                    "relationship": "dependsOn", "verification": "declared_in_lockfile",
+                    "independently_verified": False,
+                    "mapping_status": "resolved" if len(matches) == 1 else "unresolved_or_ambiguous",
+                })
+
+        root_entry = packages.get("")
+        if isinstance(root_entry, dict):
+            add_edges(None, root_entry.get("dependencies"))
+            add_edges(None, root_entry.get("devDependencies"))
+        for package_path, parent in package_descriptors.items():
+            entry = packages.get(package_path) or {}
+            add_edges(parent, entry.get("dependencies"))
+
+    # npm lock v1 stores dependency trees recursively, which preserves edges
+    # and root declarations without attempting package resolution.
+    def visit_v1(mapping: Any, parent: dict[str, Any] | None = None) -> None:
+        if not isinstance(mapping, dict):
+            return
+        for name, entry in mapping.items():
+            child = descriptor(str(name), entry)
+            if not child:
+                continue
+            relationships.append({
+                "from": parent, "to": child, "source": path.name,
+                "relationship": "dependsOn", "verification": "declared_in_lockfile",
+                "independently_verified": False,
+            })
+            visit_v1(entry.get("dependencies"), child)
+
+    if isinstance(data.get("dependencies"), dict):
+        visit_v1(data["dependencies"])
+    unique: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for relation in relationships:
+        parent = relation.get("from") or {"ecosystem": "root", "name": "repository", "version": None}
+        child = relation["to"]
+        key = (parent.get("ecosystem"), parent.get("name"), parent.get("version"), child["name"], child["version"])
+        unique[key] = relation
+    return list(unique.values())
+
+
+def _root_dependency_relationships(dependencies: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
+    """Record direct dependencies explicitly declared by a project manifest."""
+    return [{
+        "from": None,
+        "to": {"ecosystem": dep.get("ecosystem", "PyPI"), "name": dep.get("name"), "version": dep.get("version")},
+        "source": source,
+        "relationship": "dependsOn",
+        "verification": "declared_in_manifest",
+        "independently_verified": False,
+    } for dep in dependencies if dep.get("name")]
+
+
+def _python_toml_lock_relationships(path: Path) -> list[dict[str, Any]]:
+    """Extract package edges explicitly declared by supported Python lockfiles."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    packages = data.get("package") or []
+    if not isinstance(packages, list):
+        return []
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    descriptors: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for entry in packages:
+        if not isinstance(entry, dict) or not entry.get("name") or not entry.get("version"):
+            continue
+        name = str(entry["name"])
+        descriptor = {"ecosystem": "PyPI", "name": name, "version": str(entry["version"])}
+        by_name.setdefault(_normalize_pkg_name(name), []).append(descriptor)
+        descriptors.append((entry, descriptor))
+
+    relationships = []
+    for entry, parent in descriptors:
+        declared = entry.get("dependencies") or {}
+        names: list[str] = []
+        if isinstance(declared, dict):
+            names = [str(name) for name in declared]
+        elif isinstance(declared, list):
+            for item in declared:
+                if isinstance(item, dict) and item.get("name"):
+                    names.append(str(item["name"]))
+                elif isinstance(item, str):
+                    names.append(item.split()[0])
+        for name in names:
+            candidates = by_name.get(_normalize_pkg_name(name), [])
+            relationships.append({
+                "from": parent,
+                "to": candidates[0] if len(candidates) == 1 else {"ecosystem": "PyPI", "name": name, "version": None},
+                "source": path.name,
+                "relationship": "dependsOn", "verification": "declared_in_lockfile",
+                "independently_verified": False,
+                "mapping_status": "resolved" if len(candidates) == 1 else "unresolved_or_ambiguous",
+            })
+    return relationships
 
 
 def _parse_package_json(path: Path) -> list[dict[str, Any]]:
@@ -331,6 +469,7 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
     requirements_files: list[Path] = []
     lock_files: list[str] = []
     extracted: list[dict[str, Any]] = []
+    relationships: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str, str]] = set()
 
     def _add(dep: dict[str, Any], rel_manifest: str) -> None:
@@ -356,29 +495,40 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
             requirements_files.append(path)
             if fname.endswith(".lock"):
                 lock_files.append(rel)
-            for dep in _parse_requirements_txt(path):
+            parsed = _parse_requirements_txt(path)
+            relationships.extend(_root_dependency_relationships(parsed, rel))
+            for dep in parsed:
                 _add(dep, rel)
         elif fname == "pyproject.toml":
             manifests.append(rel)
-            for dep in _parse_pyproject_toml(path):
+            parsed = _parse_pyproject_toml(path)
+            relationships.extend(_root_dependency_relationships(parsed, rel))
+            for dep in parsed:
                 _add(dep, rel)
         elif fname == "setup.py":
             manifests.append(rel)
-            for dep in _parse_setup_py_static(path):
+            parsed = _parse_setup_py_static(path)
+            relationships.extend(_root_dependency_relationships(parsed, rel))
+            for dep in parsed:
                 _add(dep, rel)
         elif fname in ("environment.yml", "environment.yaml"):
             manifests.append(rel)
-            for dep in _parse_environment_yml(path):
+            parsed = _parse_environment_yml(path)
+            relationships.extend(_root_dependency_relationships(parsed, rel))
+            for dep in parsed:
                 _add(dep, rel)
         elif fname == "package.json":
             manifests.append(rel)
-            for dep in _parse_package_json(path):
+            parsed = _parse_package_json(path)
+            relationships.extend(_root_dependency_relationships(parsed, rel))
+            for dep in parsed:
                 _add(dep, rel)
         elif fname in {"poetry.lock", "uv.lock", "pdm.lock"}:
             manifests.append(rel)
             lock_files.append(rel)
             for dep in _parse_python_toml_lock(path):
                 _add(dep, rel)
+            relationships.extend(_python_toml_lock_relationships(path))
         elif fname == "pipfile.lock":
             manifests.append(rel)
             lock_files.append(rel)
@@ -389,6 +539,7 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
             lock_files.append(rel)
             for dep in _parse_npm_lock(path):
                 _add(dep, rel)
+            relationships.extend(_npm_lock_relationships(path))
         elif fname == "yarn.lock":
             manifests.append(rel)
             lock_files.append(rel)
@@ -405,4 +556,6 @@ def discover_dependencies(repo_dir: Path) -> dict[str, Any]:
         "requirements_files": requirements_files,
         "lock_files": lock_files,
         "dependencies": extracted,
+        "relationships": relationships,
+        "relationship_status": "declared_in_source" if relationships else "unavailable",
     }
