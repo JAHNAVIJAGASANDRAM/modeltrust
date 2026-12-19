@@ -23,3 +23,51 @@
 2026-11-18 15:32:03 | INFO     | modeltrust.acquisition | Acquiring github repository security-pride/MalHug into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261118-018DC6_github_security-pride_MalHug
 2026-11-18 15:32:10 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=2
 2026-11-18 15:32:10 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261118-018DC6.pdf
+2026-12-02 13:31:13 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-02 13:31:15 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-02 13:34:15 | INFO     | modeltrust.acquisition | Acquiring github repository security-pride/MalHug into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261202-502DE8_github_security-pride_MalHug
+2026-12-02 13:34:19 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=2
+2026-12-02 13:34:19 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261202-502DE8.pdf
+2026-12-02 13:39:40 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-02 13:40:13 | INFO     | modeltrust.policy | Policy decision=REJECT risk=CRITICAL violations=1
+2026-12-02 13:40:22 | INFO     | modeltrust.policy | Policy decision=REJECT risk=CRITICAL violations=1
+2026-12-02 13:40:23 | INFO     | modeltrust.policy | Policy decision=REJECT risk=CRITICAL violations=1
+2026-12-02 13:40:23 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=1
+2026-12-02 13:40:23 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\AppData\Local\Temp\tmp_xn423pa\test_modeltrust.db
+2026-12-02 13:40:26 | INFO     | modeltrust.policy | Policy decision=APPROVE risk=LOW violations=0
+2026-12-02 13:40:26 | INFO     | modeltrust.certification | Issued certificate MTCERT-830AFFF477F3 for assessment MT-TEST-CLEAN
+2026-12-02 13:40:26 | INFO     | modeltrust.registry | Admitted artifact_id=1 (trusted-org/clean-model) into Trusted AI Artifact Registry
+2026-12-02 13:40:26 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-TEST-CLEAN.pdf
+2026-12-02 13:40:26 | INFO     | modeltrust.policy | Policy decision=REJECT risk=CRITICAL violations=1
+2026-12-02 13:41:08 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-02 13:41:10 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-02 13:41:47 | INFO     | modeltrust.acquisition | Acquiring github repository pallets/markupsafe into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261202-DDCF83_github_pallets_markupsafe
+2026-12-02 13:41:57 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=2
+2026-12-02 13:41:57 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261202-DDCF83.pdf
+2026-12-02 13:45:55 | INFO     | modeltrust.acquisition | Acquiring github repository ryanmcmorrowsnyk/vulnerable-python-app into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261202-0693C6_github_ryanmcmorrowsnyk_vulnerable-python-app
+2026-12-02 13:53:31 | INFO     | modeltrust.policy | Policy decision=REJECT risk=CRITICAL violations=4
+2026-12-02 13:53:31 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261202-0693C6.pdf
+2026-12-02 18:30:12 | INFO     | modeltrust.acquisition | Acquiring huggingface repository ykilcher/totally-harmless-model into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261202-5E5138_huggingface_ykilcher_totally-harmless-model
+2026-12-02 18:30:26 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=2
+2026-12-02 18:30:27 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261202-5E5138.pdf
+2026-12-15 13:18:13 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-15 13:18:15 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-15 13:36:51 | INFO     | modeltrust.acquisition | Acquiring github repository sriyanjalit/Ransomware-Detection into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261215-46AD19_github_sriyanjalit_Ransomware-Detection
+2026-12-15 13:36:51 | ERROR    | modeltrust.app | Assessment MT-20261215-46AD19 failed: GitHub API rate limit exceeded. Configure GITHUB_TOKEN in .env for higher limits.
+Traceback (most recent call last):
+  File "C:\Users\sriya\Desktop\Major Project\modeltrust\app.py", line 148, in run_full_assessment
+    acq = acquire_repository(parsed["normalized_url"], assessment_id=assessment_id)
+  File "C:\Users\sriya\Desktop\Major Project\modeltrust\modules\repository_acquisition\repository_metadata.py", line 41, in acquire_repository
+    metadata = fetch_github_metadata(owner, repo)
+  File "C:\Users\sriya\Desktop\Major Project\modeltrust\modules\repository_acquisition\github_fetcher.py", line 43, in fetch_github_metadata
+    raise RuntimeError(
+        "GitHub API rate limit exceeded. Configure GITHUB_TOKEN in .env for higher limits."
+    )
+RuntimeError: GitHub API rate limit exceeded. Configure GITHUB_TOKEN in .env for higher limits.
+2026-12-15 13:48:16 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-15 13:48:17 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-18 09:03:58 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-18 09:03:59 | INFO     | modeltrust.database | SQLite database initialized at C:\Users\sriya\Desktop\Major Project\modeltrust\database\modeltrust.db
+2026-12-18 09:12:37 | INFO     | modeltrust.acquisition | Acquiring github repository sriyanjalit/Ransomware-Detection into C:\Users\sriya\Desktop\Major Project\modeltrust\storage\downloaded_repositories\MT-20261218-EF2BD5_github_sriyanjalit_Ransomware-Detection
+2026-12-18 09:12:52 | INFO     | modeltrust.policy | Policy decision=REVIEW risk=MEDIUM violations=3
+2026-12-18 09:12:52 | INFO     | modeltrust.reporting | Generated PDF security report: C:\Users\sriya\Desktop\Major Project\modeltrust\storage\reports\ModelTrust_Report_MT-20261218-EF2BD5.pdf
