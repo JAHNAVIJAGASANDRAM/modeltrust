@@ -74,7 +74,6 @@ DEFAULT_POLICY_CONFIG: dict[str, Any] = {
     "reject_on_malicious_serialization": True,
     "unsafe_serialization_action": "REVIEW_REQUIRED",
     "review_on_unverified_provenance": True,
-    "review_on_sbom_partial": True,
 }
 
 # Maps legacy ModelTrust policy_evaluator decisions to governance outcomes.
@@ -101,11 +100,18 @@ def _normalize_severity(finding: Mapping[str, Any]) -> str:
 
 
 def _is_coverage_notice(finding: Mapping[str, Any]) -> bool:
+    """Return True only for scanner coverage notices (never confirmed security findings)."""
+    if finding.get("confirmed") is True:
+        return False
+    for key in ("confidence_type", "classification", "finding_type", "evidence_type"):
+        value = finding.get(key)
+        if value is not None and str(value).strip().lower() in _CONFIRMED_LABELS:
+            return False
     category = str(finding.get("category") or "").strip().lower()
     if category == "scanner coverage":
         return True
     title = str(finding.get("title") or "").strip().lower()
-    return "coverage is partial" in title or "scan coverage" in title
+    return title.endswith("coverage is partial")
 
 
 def _classify_confidence(module_name: str, finding: Mapping[str, Any]) -> str:
@@ -203,7 +209,11 @@ def _resolve_policy_config(policy_config: Mapping[str, Any] | None) -> dict[str,
         "review_on_heuristic_severities",
         "review_on_confirmed_severities",
     ):
-        config[list_key] = sorted({str(s).upper() for s in (config.get(list_key) or [])})
+        normalized_sevs = set()
+        for raw_sev in config.get(list_key) or []:
+            key = str(raw_sev).strip().upper()
+            normalized_sevs.add(_SEVERITY_ALIASES.get(key, key))
+        config[list_key] = sorted(normalized_sevs)
 
     config["policy_version"] = POLICY_VERSION
     return config
@@ -270,7 +280,8 @@ def _module_partial_reasons(module_name: str, result: Mapping[str, Any]) -> list
     if module_name == "integrity":
         if str(raw_details.get("verification_status") or "").upper() == "INCONCLUSIVE":
             reasons.append("integrity: verification status is INCONCLUSIVE")
-        if raw_details.get("file_count") == 0:
+        file_count = raw_details.get("file_count")
+        if isinstance(file_count, int) and not isinstance(file_count, bool) and file_count == 0:
             reasons.append("integrity: zero local files were hashed")
 
     if module_name == "dependency_analysis":
@@ -323,9 +334,12 @@ def _evaluate_provenance(prov: Mapping[str, Any] | None) -> dict[str, Any]:
     elif module_status == "NOT SCANNED" or module_status is None or metadata_retrieved is False:
         status = "UNAVAILABLE"
         notes.append("Provenance metadata was unavailable or not scanned.")
-    elif prov_verified is False or module_status == "WARNING":
+    elif prov_verified is False:
         status = "UNVERIFIED"
         notes.append("Repository provenance could not be verified.")
+    elif module_status == "WARNING":
+        status = "WARNING"
+        notes.append("Provenance metadata produced warnings requiring review.")
     elif module_status == "PASS":
         status = "PASS"
         if not independently_verified:
@@ -376,7 +390,7 @@ def _evaluate_integrity(integ: Mapping[str, Any] | None) -> dict[str, Any]:
     elif partial or verification_status == "INCONCLUSIVE" or verification.get("inconclusive") is True:
         status = "INCONCLUSIVE"
         notes.append(str(integ.get("summary") or "Integrity snapshot is partial or inconclusive."))
-    elif raw_details.get("file_count") == 0:
+    elif isinstance(raw_details.get("file_count"), int) and not isinstance(raw_details.get("file_count"), bool) and raw_details.get("file_count") == 0:
         status = "INCONCLUSIVE"
         notes.append("Integrity check hashed zero local files.")
     elif module_status == "WARNING" or (verification and verification.get("verified") is False):
@@ -386,9 +400,12 @@ def _evaluate_integrity(integ: Mapping[str, Any] | None) -> dict[str, Any]:
         if verification.get("verified") is True or raw_details.get("verified") is True:
             status = "VERIFIED"
             notes.append("Artifact hashes matched the reference baseline.")
-        else:
+        elif composite_hash_present:
             status = "BASELINE_GENERATED"
             notes.append("Complete SHA-256 baseline generated; no prior baseline was supplied for comparison.")
+        else:
+            status = "INCONCLUSIVE"
+            notes.append("Integrity check reported PASS without a composite SHA-256 hash or baseline verification.")
     else:
         status = "UNAVAILABLE"
         notes.append(f"Unrecognized integrity status '{module_status}'.")
@@ -468,8 +485,12 @@ def evaluate_assessment_governance(
 
     if artifact_meta is not None:
         art_status = str(artifact_meta.get("status") or "").strip().upper()
-        if art_status and art_status != "COMPLETED":
-            gap = f"Assessment lifecycle status is '{art_status}' rather than 'COMPLETED'."
+        if art_status != "COMPLETED":
+            gap = (
+                f"Assessment lifecycle status is '{art_status}' rather than 'COMPLETED'."
+                if art_status
+                else "Assessment lifecycle status is missing."
+            )
             information_gaps.append(gap)
             _add_reason(
                 rule_id="GOV-ASSESSMENT-STATUS",
@@ -491,8 +512,10 @@ def evaluate_assessment_governance(
 
     if artifact_meta is not None:
         art_status = str(artifact_meta.get("status") or "").strip().upper()
-        if art_status and art_status != "COMPLETED":
-            completeness_issues.append(f"assessment status is '{art_status}'")
+        if art_status != "COMPLETED":
+            completeness_issues.append(
+                f"assessment status is '{art_status}'" if art_status else "assessment status is missing"
+            )
 
     all_module_names = sorted(set(required_modules) | set(scans.keys()))
     for mod in all_module_names:
@@ -592,8 +615,7 @@ def evaluate_assessment_governance(
         if mod == "sbom":
             sbom_raw = res.get("raw_details") if isinstance(res.get("raw_details"), Mapping) else {}
             if str(sbom_raw.get("completeness") or "").strip().lower() == "partial":
-                if config.get("review_on_sbom_partial", True):
-                    mod_partial_reasons.append("sbom: AI-BOM completeness is partial")
+                mod_partial_reasons.append("sbom: AI-BOM completeness is partial")
 
         if mod_partial_reasons:
             if is_required:
@@ -655,6 +677,7 @@ def evaluate_assessment_governance(
         mod_confirmed = 0
         mod_heuristic = 0
         mod_total = 0
+        mod_emitted_reason = False
 
         for item in findings:
             if not isinstance(item, Mapping):
@@ -726,6 +749,7 @@ def evaluate_assessment_governance(
                     confidence_type=confidence_type,
                     message=f"Finding '{title}' in '{mod}' has unknown severity and requires review.",
                 )
+                mod_emitted_reason = True
             elif confidence_type == "confirmed":
                 if severity in reject_confirmed:
                     _add_reason(
@@ -737,6 +761,7 @@ def evaluate_assessment_governance(
                         confidence_type="confirmed",
                         message=f"Confirmed {severity} finding in '{mod}': {title}.",
                     )
+                    mod_emitted_reason = True
                 elif severity in review_confirmed:
                     _add_reason(
                         rule_id="GOV-CONF-SEV-REVIEW",
@@ -747,6 +772,7 @@ def evaluate_assessment_governance(
                         confidence_type="confirmed",
                         message=f"Confirmed {severity} finding in '{mod}' requires review: {title}.",
                     )
+                    mod_emitted_reason = True
             else:
                 if severity in reject_heuristic:
                     _add_reason(
@@ -758,6 +784,7 @@ def evaluate_assessment_governance(
                         confidence_type="heuristic",
                         message=f"Heuristic {severity} finding in '{mod}': {title}.",
                     )
+                    mod_emitted_reason = True
                 elif severity in review_heuristic:
                     _add_reason(
                         rule_id="GOV-HEUR-SEV-REVIEW",
@@ -768,9 +795,10 @@ def evaluate_assessment_governance(
                         confidence_type="heuristic",
                         message=f"Heuristic {severity} finding in '{mod}' requires manual triage: {title}.",
                     )
+                    mod_emitted_reason = True
 
-        # Safeguard for modules reporting FAIL/WARNING without detailed findings
-        if mod_status == "FAIL" and mod_total == 0 and mod not in {"integrity", "provenance"}:
+        # Safeguard for modules reporting FAIL/WARNING without actionable findings
+        if mod_status == "FAIL" and not mod_emitted_reason and mod not in {"integrity", "provenance"}:
             _add_reason(
                 rule_id="GOV-MOD-FAIL",
                 category="severity",
@@ -780,11 +808,11 @@ def evaluate_assessment_governance(
                 if str(res.get("severity") or "").upper() in VALID_SEVERITIES
                 else "HIGH",
                 confidence_type="system",
-                message=f"Module '{mod}' reported status FAIL without detailed findings.",
+                message=f"Module '{mod}' reported status FAIL without actionable findings.",
             )
         elif (
             mod_status == "WARNING"
-            and mod_total == 0
+            and not mod_emitted_reason
             and mod not in {"integrity", "provenance"}
             and not _module_partial_reasons(mod, res)
         ):
@@ -797,7 +825,7 @@ def evaluate_assessment_governance(
                 if str(res.get("severity") or "").upper() in VALID_SEVERITIES
                 else "MEDIUM",
                 confidence_type="system",
-                message=f"Module '{mod}' reported status WARNING without detailed findings.",
+                message=f"Module '{mod}' reported status WARNING without actionable findings.",
             )
 
         if mod_total > 0 or mod_status in VALID_MODULE_STATUSES:
@@ -869,6 +897,16 @@ def evaluate_assessment_governance(
             severity="MEDIUM",
             confidence_type="heuristic",
             message="Repository provenance is unverified; manual verification required.",
+        )
+    elif provenance_status["status"] == "WARNING":
+        _add_reason(
+            rule_id="GOV-PROV-WARNING",
+            category="provenance",
+            module="provenance",
+            outcome=OUTCOME_REVIEW_REQUIRED,
+            severity="LOW",
+            confidence_type="heuristic",
+            message="Repository provenance reported warnings; review metadata findings before approval.",
         )
 
     integrity_status = _evaluate_integrity(scans.get("integrity"))

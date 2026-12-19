@@ -69,7 +69,7 @@ Every finding is classified deterministically as `confirmed` or `heuristic`:
   - `provenance`: `CRITICAL`/`HIGH` missing ownership or disabled repository -> `confirmed`; other metadata warnings -> `heuristic`.
   - `sbom`: schema validation failures -> `confirmed`; coverage notes -> `heuristic`.
 
-Scanner coverage notices (`category == "Scanner Coverage"` or coverage-limit titles) are tracked under completeness rather than rejected as security findings.
+Scanner coverage notices (`category == "Scanner Coverage"` or titles ending in `"coverage is partial"`, never findings explicitly marked confirmed) are tracked under completeness rather than rejected as security findings.
 
 | Rule ID | Condition | Outcome |
 | --- | --- | --- |
@@ -78,8 +78,8 @@ Scanner coverage notices (`category == "Scanner Coverage"` or coverage-limit tit
 | `GOV-HEUR-SEV-REJECT` | Heuristic finding severity in `reject_on_heuristic_severities` (default: none) | `REJECTED` |
 | `GOV-HEUR-SEV-REVIEW` | Heuristic finding severity in `review_on_heuristic_severities` (default: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) | `REVIEW_REQUIRED` |
 | `GOV-SEV-UNKNOWN` | Finding with unrecognized severity | `REVIEW_REQUIRED` |
-| `GOV-MOD-FAIL` | Module reports `FAIL` with no detailed findings | `REVIEW_REQUIRED` |
-| `GOV-MOD-WARNING` | Module reports `WARNING` with no detailed findings or partial indicators | `REVIEW_REQUIRED` |
+| `GOV-MOD-FAIL` | Module reports `FAIL` with no actionable findings | `REVIEW_REQUIRED` |
+| `GOV-MOD-WARNING` | Module reports `WARNING` with no actionable findings or partial indicators | `REVIEW_REQUIRED` |
 
 `INFORMATIONAL` findings are included in `finding_summaries` but do not block `APPROVED`.
 
@@ -98,7 +98,7 @@ Required modules (default, matching `Config.POLICY_RULES["mandatory_checks"]`):
 
 | Rule ID | Condition | Outcome |
 | --- | --- | --- |
-| `GOV-ASSESSMENT-STATUS` | Bundle `artifact.status` is present and not `COMPLETED` | `REVIEW_REQUIRED` |
+| `GOV-ASSESSMENT-STATUS` | Bundle `artifact.status` is missing or not `COMPLETED` | `REVIEW_REQUIRED` |
 | `GOV-COMP-MISSING` | Required module absent or `None` | `REVIEW_REQUIRED` |
 | `GOV-COMP-NOT-SCANNED` | Required module status is `NOT SCANNED` | `REVIEW_REQUIRED` |
 | `GOV-COMP-PARTIAL` | Module reports partial coverage, skipped files, unscanned pickle files, parse errors, `INCONCLUSIVE` integrity, unavailable OSV data, invalid/missing SBOM, or partial AI-BOM | `REVIEW_REQUIRED` |
@@ -123,9 +123,10 @@ Required modules (default, matching `Config.POLICY_RULES["mandatory_checks"]`):
 | `GOV-SER-UNSAFE-FORMAT` | `unsafe_format_detected` is `true` without malicious payload | `REVIEW_REQUIRED` (or `REJECTED` if `unsafe_serialization_action="REJECTED"`) |
 | `GOV-PROV-FAIL` | Provenance module status is `FAIL` | `REJECTED` |
 | `GOV-PROV-UNAVAILABLE` | Provenance missing, `NOT SCANNED`, or `metadata_retrieved: false` | `REVIEW_REQUIRED` |
-| `GOV-PROV-UNVERIFIED` | Provenance unverified or `WARNING` | `REVIEW_REQUIRED` |
+| `GOV-PROV-UNVERIFIED` | Provenance unverified (`provenance_verified: false`) | `REVIEW_REQUIRED` |
+| `GOV-PROV-WARNING` | Provenance reported `WARNING` with `provenance_verified: true` | `REVIEW_REQUIRED` |
 | `GOV-INT-FAIL` | Integrity status is `FAIL` or tampering confirmed | `REJECTED` |
-| `GOV-INT-INCONCLUSIVE` | Integrity snapshot partial, inconclusive, or zero files hashed | `REVIEW_REQUIRED` |
+| `GOV-INT-INCONCLUSIVE` | Integrity snapshot partial, inconclusive, missing composite hash without baseline verification, or zero files hashed | `REVIEW_REQUIRED` |
 | `GOV-INT-CHANGED` | Integrity comparison detected changes from prior baseline | `REVIEW_REQUIRED` |
 
 Platform-reported provenance checks that pass are reported as `provenance_status.status = "PASS"` with `independently_verified` preserved honestly (`false` unless explicitly attested). A complete first-time SHA-256 baseline with no prior comparison is reported as `integrity_status.status = "BASELINE_GENERATED"` and does not block `APPROVED`.

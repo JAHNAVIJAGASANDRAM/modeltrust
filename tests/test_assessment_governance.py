@@ -417,6 +417,89 @@ class AssessmentGovernanceTests(unittest.TestCase):
             self.assertEqual(decision["assessment_id"], "MT-GOV-INT-1")
             self.assertEqual(decision["availability"]["input_format"], "assessment_bundle")
 
+    def test_fail_or_warning_with_only_informational_finding_requires_review(self):
+        fail_scans = _clean_scans()
+        fail_scans["static_analysis"]["status"] = "FAIL"
+        fail_scans["static_analysis"]["severity"] = "HIGH"
+        fail_scans["static_analysis"]["findings"] = [{"title": "Note", "severity": "INFORMATIONAL"}]
+        fail_res = evaluate_assessment_governance(fail_scans)
+        self.assertEqual(fail_res["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertTrue(any(r["rule_id"] == "GOV-MOD-FAIL" for r in fail_res["reasons"]))
+
+        warn_scans = _clean_scans()
+        warn_scans["configuration_analysis"]["status"] = "WARNING"
+        warn_scans["configuration_analysis"]["findings"] = [{"title": "Note", "severity": "INFORMATIONAL"}]
+        warn_res = evaluate_assessment_governance(warn_scans)
+        self.assertEqual(warn_res["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertTrue(any(r["rule_id"] == "GOV-MOD-WARNING" for r in warn_res["reasons"]))
+
+    def test_confirmed_finding_mentioning_scan_coverage_is_still_rejected(self):
+        scans = _clean_scans()
+        scans["static_analysis"]["status"] = "FAIL"
+        scans["static_analysis"]["findings"] = [
+            {
+                "title": "Bypass scan coverage gate in loader",
+                "severity_code": "CRITICAL",
+                "confirmed": True,
+            }
+        ]
+        result = evaluate_assessment_governance(scans)
+        self.assertEqual(result["decision"], OUTCOME_REJECTED)
+        self.assertEqual(result["finding_summaries"]["coverage_notices"], 0)
+        self.assertEqual(result["finding_summaries"]["confirmed_high_or_critical"], 1)
+
+    def test_partial_ai_bom_cannot_be_approved_even_with_override(self):
+        scans = _clean_scans()
+        scans["sbom"]["raw_details"]["completeness"] = "partial"
+        result = evaluate_assessment_governance(scans, policy_config={"review_on_sbom_partial": False})
+        self.assertEqual(result["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertFalse(result["completeness"]["is_complete"])
+        self.assertEqual(result["completeness"]["status"], "PARTIAL")
+
+    def test_integrity_pass_without_hash_or_with_bool_file_count(self):
+        no_hash = _clean_scans()
+        no_hash["integrity"]["raw_details"] = {}
+        res_no_hash = evaluate_assessment_governance(no_hash)
+        self.assertEqual(res_no_hash["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertEqual(res_no_hash["integrity_status"]["status"], "INCONCLUSIVE")
+
+        bool_count = _clean_scans()
+        bool_count["integrity"]["raw_details"]["file_count"] = False
+        res_bool = evaluate_assessment_governance(bool_count)
+        self.assertEqual(res_bool["decision"], OUTCOME_APPROVED)
+        self.assertEqual(res_bool["integrity_status"]["status"], "BASELINE_GENERATED")
+
+    def test_provenance_warning_with_verified_true_is_consistent(self):
+        scans = _clean_scans()
+        scans["provenance"]["status"] = "WARNING"
+        scans["provenance"]["raw_details"]["provenance_verified"] = True
+        scans["provenance"]["findings"] = [{"title": "No signed commits", "severity": "LOW"}]
+        result = evaluate_assessment_governance(scans)
+        self.assertEqual(result["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertEqual(result["provenance_status"]["status"], "WARNING")
+        self.assertTrue(result["provenance_status"]["provenance_verified"])
+        self.assertTrue(any(r["rule_id"] == "GOV-PROV-WARNING" for r in result["reasons"]))
+
+    def test_missing_artifact_status_in_bundle_requires_review(self):
+        bundle = _clean_bundle()
+        del bundle["artifact"]["status"]
+        result = evaluate_assessment_governance(bundle)
+        self.assertEqual(result["decision"], OUTCOME_REVIEW_REQUIRED)
+        self.assertFalse(result["completeness"]["is_complete"])
+        self.assertTrue(any(r["rule_id"] == "GOV-ASSESSMENT-STATUS" for r in result["reasons"]))
+
+    def test_policy_config_normalizes_severity_aliases(self):
+        scans = _clean_scans()
+        scans["dependency_analysis"]["status"] = "WARNING"
+        scans["dependency_analysis"]["findings"] = [
+            {"title": "pkg CVE", "vuln_id": "CVE-1", "severity_code": "MEDIUM"}
+        ]
+        result = evaluate_assessment_governance(
+            scans, policy_config={"reject_on_confirmed_severities": ["MODERATE"]}
+        )
+        self.assertEqual(result["decision"], OUTCOME_REJECTED)
+        self.assertIn("MEDIUM", result["policy_snapshot"]["reject_on_confirmed_severities"])
+
 
 if __name__ == "__main__":
     unittest.main()
