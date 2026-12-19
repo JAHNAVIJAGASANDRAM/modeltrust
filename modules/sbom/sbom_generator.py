@@ -33,6 +33,10 @@ def _find_syft_binary() -> str | None:
         Path.home() / ".local" / "bin" / "syft.exe",
         Path("C:/ProgramData/chocolatey/bin/syft.exe"),
     ]
+    winget_packages = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
+    if winget_packages.is_dir():
+        candidates.extend(sorted(winget_packages.glob("Anchore.Syft*/syft.exe")))
+
     for cand in candidates:
         if cand.is_file():
             return str(cand)
