@@ -63,6 +63,7 @@ from modules.dependency_analysis.vulnerability_checker import (
 from modules.secret_analysis.secret_scanner import scan_secrets
 from modules.configuration_analysis.repository_config_scanner import scan_repository_configuration
 from modules.integrity.hash_generator import generate_integrity_report
+from modules.policy_engine.assessment_governance import evaluate_assessment_governance
 from modules.policy_engine.policy_evaluator import evaluate_policy
 from modules.provenance.provenance_analyzer import analyze_provenance
 from modules.registry.artifact_registry import (
@@ -674,7 +675,9 @@ def api_assessment_detail(artifact_id: int):
     bundle = get_assessment_full(artifact_id)
     if not bundle:
         return jsonify({"error": "Assessment not found"}), 404
-    return jsonify(bundle)
+    response_payload = dict(bundle)
+    response_payload["governance_decision"] = evaluate_assessment_governance(bundle)
+    return jsonify(response_payload)
 
 
 if __name__ == "__main__":
