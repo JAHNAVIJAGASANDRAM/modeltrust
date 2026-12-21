@@ -209,6 +209,39 @@ class ReportAuthorizationTests(unittest.TestCase):
                 denied_path.close()
         self.assertIn("sbom_download", self._audit_actions())
 
+    def test_assessment_api_requires_access_and_includes_governance_decision(self):
+        bundle = {
+            "artifact": {
+                "id": self.artifact_id,
+                "assessment_id": "TEST-1",
+                "status": "COMPLETED",
+            },
+            "scans": {},
+            "policy_decision": {
+                "decision": "REVIEW",
+                "risk_classification": "MEDIUM",
+            },
+        }
+        with patch.object(self.module, "get_assessment_full", return_value=bundle) as get_bundle:
+            response = self.client.get(f"/api/assessments/{self.artifact_id}")
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+            self.assertEqual(payload["policy_decision"]["decision"], "REVIEW")
+            self.assertIn("governance_decision", payload)
+            self.assertEqual(payload["governance_decision"]["decision"], "REVIEW_REQUIRED")
+            get_bundle.assert_called_once_with(self.artifact_id)
+
+        self._switch_user("outsider@example.com")
+        with (
+            patch.object(self.module, "get_assessment_full") as get_bundle,
+            patch.object(self.module, "evaluate_assessment_governance") as eval_gov,
+        ):
+            denied = self.client.get(f"/api/assessments/{self.artifact_id}")
+            self.assertEqual(denied.status_code, 404)
+            get_bundle.assert_not_called()
+            eval_gov.assert_not_called()
+        self.assertIn("analysis_view", self._audit_actions())
+
 
 if __name__ == "__main__":
     unittest.main()

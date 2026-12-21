@@ -147,10 +147,28 @@ Every call returns a JSON-serializable dict with:
 - `risk_classification`: `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"`
 - `policy_snapshot`: resolved policy config used for the evaluation
 
+## Policy Decision Consistency & Authority
+
+ModelTrust exposes two distinct decision fields on full assessment API responses (`/api/assessments/<int:artifact_id>`):
+
+| Field | Producer | Outcome Labels | Role & Authority |
+| --- | --- | --- | --- |
+| `policy_decision` | `modules/policy_engine/policy_evaluator.py::evaluate_policy()` (persisted in `policy_decisions`) | `APPROVE`, `REVIEW`, `REJECT` | **Legacy pipeline gate.** Authoritative for existing assessment workflow side effects (certificate issuance, Trusted Registry admission, dashboard aggregates, and existing PDF reports). |
+| `governance_decision` | `modules/policy_engine/assessment_governance.py::evaluate_assessment_governance()` | `APPROVED`, `REVIEW_REQUIRED`, `REJECTED` | **Authoritative for assessment governance.** Versioned (`1.0.0`), deterministic classification separating confirmed vs heuristic findings, completeness, availability, provenance, and integrity. |
+
+- **Non-destructive coexistence:** The two fields are kept strictly separate. `governance_decision` never overwrites, mutates, or silently merges into `policy_decision`.
+- **Backward compatibility:** Existing callers, database rows, certificates, registry admission, and PDF reports continue to consume `policy_decision` unchanged. Use `to_legacy_policy_decision()` only when explicitly mapping a governance outcome to legacy labels.
+- **Expected divergences:**
+  - *Bandit `HIGH` severity with `LOW`/`MEDIUM` confidence:* `policy_decision` returns `REJECT`; `governance_decision` classifies it as heuristic and returns `REVIEW_REQUIRED`.
+  - *Failed repository acquisition (`artifact.status = "FAILED"`, `scans = {}`):* `policy_decision` returns `REJECT` (`ACQ-ERR`); `governance_decision` reports `INCOMPLETE` and returns `REVIEW_REQUIRED`.
+  - *`FAIL`/`WARNING` module with only `INFORMATIONAL` findings, or `PASS` integrity without a composite hash:* `governance_decision` enforces explicit safeguards and returns `REVIEW_REQUIRED`.
+  - *Exposed secret regex matches:* Both treat `HIGH`/`CRITICAL` `Exposed Secret` findings as blocking by default; callers can explicitly set `confirmed: false` on a finding for heuristic triage under governance.
+
 ## Integration
 
 - Public API is re-exported from `modules/policy_engine/__init__.py` alongside existing `evaluate_policy()`.
 - `evaluate_assessment_bundle()` wraps full ModelTrust assessment bundles returned by `database.db.get_assessment_full()`.
 - `to_legacy_policy_decision()` maps `APPROVED`/`REVIEW_REQUIRED`/`REJECTED` to `APPROVE`/`REVIEW`/`REJECT`.
-- `/api/assessments/<int:artifact_id>` returns the existing assessment bundle with an additional non-breaking `governance_decision` field.
+- `/api/assessments/<int:artifact_id>` returns the existing assessment bundle (preserving `policy_decision`) with an additional separate `governance_decision` field.
+- Authorization (`@roles_required` and `require_artifact_access(artifact_id, "analysis_view")`) executes before both `get_assessment_full()` and `evaluate_assessment_governance()`.
 - Existing scanners, `evaluate_policy()`, database schema, certificates, registry admission, and PDF reporting remain unchanged.
