@@ -60,6 +60,7 @@ class ReportAuthorizationTests(unittest.TestCase):
             self.outsider = self._add_user("outsider", "outsider@example.com", "developer")
             self.admin = self._add_user("administrator", "admin@example.com", "administrator")
             self.owner_id = self.owner.id
+            self.authorized_id = self.authorized.id
             auth_db.session.commit()
 
         conn = artifact_db.get_db_connection()
@@ -241,6 +242,61 @@ class ReportAuthorizationTests(unittest.TestCase):
             get_bundle.assert_not_called()
             eval_gov.assert_not_called()
         self.assertIn("analysis_view", self._audit_actions())
+
+    def test_vulnerability_disclosure_matches_owner_detail_and_grantee_summary(self):
+        findings = [{
+            "title": "Critical vulnerable dependency", "severity": "Critical", "severity_code": "CRITICAL",
+            "description": "Credential token=disclosure-test-secret", "evidence": "trace",
+            "recommendation": "Upgrade safely.",
+        }, {
+            "title": "High vulnerable dependency", "severity": "High", "severity_code": "HIGH",
+            "description": "Affected package", "evidence": "details", "recommendation": "Upgrade.",
+        }]
+        scans = {"dependency_analysis": {"findings": findings}}
+        bundle = {"artifact": {"id": self.artifact_id, "assessment_id": "TEST-1"},
+                  "scans": scans, "scans_list": [{"module_name": "dependency_analysis", "findings": findings}]}
+        captured = {}
+
+        def capture(template, **context):
+            captured[template] = context["bundle"]
+            return "ok"
+
+        with patch.object(self.module, "get_assessment_full", return_value=bundle), \
+                patch.object(self.module, "render_template", side_effect=capture):
+            self.assertEqual(self.client.get(f"/analysis/{self.artifact_id}").status_code, 200)
+            self.assertEqual(self.client.get(f"/report/{self.artifact_id}").status_code, 200)
+            owner_api = self.client.get(f"/api/assessments/{self.artifact_id}")
+        detailed = owner_api.get_json()["scans"]["dependency_analysis"]["findings"]
+        self.assertEqual([item["severity_code"] for item in detailed], ["CRITICAL", "HIGH"])
+        self.assertIn("Credential", detailed[0]["description"])
+        self.assertNotIn("disclosure-test-secret", owner_api.get_data(as_text=True))
+
+        with self.app.app_context():
+            auth_db.session.add(ReportPermission(
+                artifact_id=self.artifact_id, user_id=self.authorized_id,
+                granted_by_user_id=self.owner_id,
+            ))
+            auth_db.session.commit()
+        self._switch_user("reader@example.com")
+        with patch.object(self.module, "get_assessment_full", return_value=bundle), \
+                patch.object(self.module, "render_template", side_effect=capture):
+            html = self.client.get(f"/analysis/{self.artifact_id}")
+            api = self.client.get(f"/api/assessments/{self.artifact_id}")
+        self.assertEqual(html.status_code, 200)
+        summary = api.get_json()["scans"]["dependency_analysis"]["findings"]
+        html_summary = captured["analysis.html"]["scans_list"][0]["findings"]
+        self.assertEqual(summary, html_summary)
+        self.assertEqual([item["severity_code"] for item in summary], ["CRITICAL", "HIGH"])
+        self.assertTrue(all(item["evidence"] == "Restricted" for item in summary))
+        self.assertIn("vendor supported fixed version", summary[0]["remediation"])
+        self.assertNotIn("disclosure-test-secret", api.get_data(as_text=True))
+        self.assertNotIn("trace", str(summary))
+
+        self._switch_user("outsider@example.com")
+        with patch.object(self.module, "get_assessment_full") as get_bundle:
+            denied = self.client.get(f"/api/assessments/{self.artifact_id}")
+            self.assertEqual(denied.status_code, 404)
+            get_bundle.assert_not_called()
 
 
 if __name__ == "__main__":

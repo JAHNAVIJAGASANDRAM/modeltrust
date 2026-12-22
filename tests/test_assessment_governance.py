@@ -687,6 +687,7 @@ class IsolatedAssessmentApiAuthorizationTests(unittest.TestCase):
         fake_reports = types.ModuleType("app.reports")
         fake_reports.__path__ = []
         fake_reports_auth = types.ModuleType("app.reports.authorization")
+        fake_reports_auth.can_view_detailed_findings = MagicMock(return_value=True)
         fake_reports_auth.grant_report_access = MagicMock()
         fake_reports_auth.require_artifact_access = MagicMock(return_value=True)
         fake_reports_auth.revoke_report_access = MagicMock()

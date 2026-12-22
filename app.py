@@ -35,6 +35,7 @@ from app.admin import admin_bp
 from app.auth.permissions import roles_required
 from app.models import User, ReportPermission
 from app.reports.authorization import (
+    can_view_detailed_findings,
     grant_report_access,
     require_artifact_access,
     revoke_report_access,
@@ -80,6 +81,7 @@ from modules.serialization_analysis.serialization_scanner import (
 )
 from modules.static_analysis.sast_scanner import is_bandit_available, run_sast_scan
 from modules.security.findings import normalize_findings, sanitize_secrets
+from modules.security.disclosure import apply_assessment_disclosure
 from utils.logger import get_logger
 from utils.validators import ValidationError, validate_repository_url
 
@@ -347,7 +349,7 @@ def run_full_assessment(
         return bundle
 
     except Exception as exc:
-        logger.exception("Assessment %s failed: %s", assessment_id, exc)
+        logger.error("Assessment %s failed (exception type %s).", assessment_id, type(exc).__name__)
         update_artifact_record(
             artifact_id,
             {"status": "FAILED", "completed_at": utc_now_iso()},
@@ -362,10 +364,10 @@ def run_full_assessment(
                     "module": "repository_acquisition",
                     "action": "REJECT",
                     "severity": "HIGH",
-                    "message": f"Repository acquisition failed: {exc}",
+                    "message": "Repository acquisition failed. Sensitive error details were withheld.",
                 }
             ],
-            reason=f"Assessment could not be completed because repository acquisition failed: {exc}",
+            reason="Assessment could not be completed because repository acquisition failed. Sensitive error details were withheld.",
         )
         raise
 
@@ -437,10 +439,10 @@ def analyze():
         flash(f"Repository assessment failed: {exc}", "danger")
         return redirect(url_for("index"))
     except Exception as exc:
-        logger.exception("Unexpected error during /analyze: %s", exc)
+        logger.error("Unexpected error during /analyze (exception type %s).", type(exc).__name__)
         if is_json:
-            return jsonify({"ok": False, "error": f"Internal analysis error: {exc}"}), 500
-        flash(f"Unexpected analysis error: {exc}", "danger")
+            return jsonify({"ok": False, "error": "Internal analysis error. Sensitive details were withheld."}), 500
+        flash("Unexpected analysis error. Sensitive details were withheld.", "danger")
         return redirect(url_for("index"))
 
 
@@ -480,6 +482,9 @@ def analysis_detail(artifact_id: int):
     bundle = get_assessment_full(artifact_id)
     if not bundle:
         abort(404)
+    bundle = apply_assessment_disclosure(
+        bundle, detailed=can_view_detailed_findings(artifact_id)
+    )
     return render_template("analysis.html", active_page="analysis", bundle=bundle)
 
 
@@ -503,6 +508,9 @@ def report_detail(artifact_id: int):
     bundle = get_assessment_full(artifact_id)
     if not bundle:
         abort(404)
+    bundle = apply_assessment_disclosure(
+        bundle, detailed=can_view_detailed_findings(artifact_id)
+    )
     permissions = []
     users = []
     if current_user.has_role("administrator"):
@@ -675,7 +683,9 @@ def api_assessment_detail(artifact_id: int):
     bundle = get_assessment_full(artifact_id)
     if not bundle:
         return jsonify({"error": "Assessment not found"}), 404
-    response_payload = dict(bundle)
+    response_payload = apply_assessment_disclosure(
+        bundle, detailed=can_view_detailed_findings(artifact_id)
+    )
     response_payload["governance_decision"] = evaluate_assessment_governance(bundle)
     return jsonify(response_payload)
 

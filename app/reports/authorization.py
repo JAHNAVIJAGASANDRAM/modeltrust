@@ -39,6 +39,13 @@ def can_access_artifact(artifact_id: int) -> bool:
     ).first() is not None
 
 
+def can_view_detailed_findings(artifact_id: int) -> bool:
+    """Owners and administrators get detailed findings; report grantees get summaries."""
+    if current_user.has_role("administrator"):
+        return True
+    return get_artifact_auth_user_id(artifact_id) == current_user.id
+
+
 def require_artifact_access(artifact_id: int, action: str | None = None) -> bool:
     """Apply uniform 404 behavior to missing and unauthorized artifact IDs."""
     if not can_access_artifact(artifact_id):
