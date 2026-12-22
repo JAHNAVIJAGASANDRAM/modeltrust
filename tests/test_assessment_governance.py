@@ -679,6 +679,8 @@ class IsolatedAssessmentApiAuthorizationTests(unittest.TestCase):
 
         fake_admin = types.ModuleType("app.admin")
         fake_admin.admin_bp = Blueprint("admin_stub", __name__)
+        fake_admin_audit = types.ModuleType("app.admin.audit")
+        fake_admin_audit.record_security_event = MagicMock()
 
         fake_models = types.ModuleType("app.models")
         fake_models.User = MagicMock()
@@ -705,6 +707,7 @@ class IsolatedAssessmentApiAuthorizationTests(unittest.TestCase):
             "app.auth": fake_auth,
             "app.auth.permissions": fake_auth_perms,
             "app.admin": fake_admin,
+            "app.admin.audit": fake_admin_audit,
             "app.models": fake_models,
             "app.reports": fake_reports,
             "app.reports.authorization": fake_reports_auth,

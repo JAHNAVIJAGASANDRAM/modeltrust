@@ -9,7 +9,7 @@ from app.auth.forms import RegistrationForm, LoginForm
 from app.models.user import User
 from app.extensions import db
 from sqlalchemy import func
-from app.admin.audit import record_failed_login
+from app.admin.audit import record_failed_login, record_security_event
 
 
 def _authenticated_landing_url() -> str:
@@ -54,10 +54,14 @@ def login():
             session.clear()
             session.permanent = True
             login_user(user, remember=form.remember.data)
+            record_security_event(
+                "login_succeeded", category="authentication", outcome="success",
+                actor_user_id=user.id, target_type="account", target_id=user.id,
+            )
             next_page = _safe_next_url(request.args.get("next"))
             flash(f"Welcome back, {user.username}!", "success")
             return redirect(next_page or _authenticated_landing_url())
-        record_failed_login(email)
+        record_failed_login(email, actor_user_id=user.id if user else None)
         flash("Invalid email or password.", "danger")
     return render_template("auth/login.html", form=form, title="Sign In")
 
@@ -65,6 +69,10 @@ def login():
 @auth_bp.route("/logout", methods=["POST"])
 @login_required
 def logout():
+    record_security_event(
+        "logout_succeeded", category="authentication", outcome="success",
+        actor_user_id=current_user.id, target_type="account", target_id=current_user.id,
+    )
     logout_user()
     flash("You have been signed out.", "info")
     return redirect(url_for("auth.login"))

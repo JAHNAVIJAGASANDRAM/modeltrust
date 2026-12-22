@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from flask import request
 from flask_login import current_user
 
+from app.admin.audit import record_security_event
 from app.extensions import db
 from app.models.report_access import ReportAuditLog, ReportPermission
 from database.db import artifact_exists, get_artifact_auth_user_id, get_db_connection, list_artifact_ids
@@ -49,6 +50,11 @@ def can_view_detailed_findings(artifact_id: int) -> bool:
 def require_artifact_access(artifact_id: int, action: str | None = None) -> bool:
     """Apply uniform 404 behavior to missing and unauthorized artifact IDs."""
     if not can_access_artifact(artifact_id):
+        record_security_event(
+            "report_access_denied", category="authorization", outcome="denied",
+            target_type="artifact", target_id=artifact_id,
+            metadata={"action": action or "report_access"},
+        )
         return False
     if action:
         write_report_audit(action, artifact_id)

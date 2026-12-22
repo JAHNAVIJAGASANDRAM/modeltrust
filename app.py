@@ -32,6 +32,7 @@ from app.config import config as auth_config
 from app.extensions import db as auth_db, login_manager, migrate, csrf
 from app.auth import auth_bp
 from app.admin import admin_bp
+from app.admin.audit import record_security_event
 from app.auth.permissions import roles_required
 from app.models import User, ReportPermission
 from app.reports.authorization import (
@@ -420,6 +421,13 @@ def analyze():
         bundle = run_full_assessment(raw_url, auth_user_id=current_user.id)
         artifact_id = bundle["artifact"]["id"]
         decision = (bundle.get("policy_decision") or {}).get("decision", "REVIEW")
+        governance = evaluate_assessment_governance(bundle)
+        record_security_event(
+            "assessment_governance_decision", category="governance", outcome="completed",
+            actor_user_id=current_user.id, target_type="artifact", target_id=artifact_id,
+            metadata={"decision": governance.get("decision"),
+                      "policy_version": governance.get("policy_version")},
+        )
         if is_json:
             return jsonify({
                 "ok": True,

@@ -1,13 +1,13 @@
 """Administrator-only monitoring and account management endpoints."""
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from flask import abort, flash, redirect, render_template, request, url_for
+from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import or_
 
 from app.admin import admin_bp
-from app.admin.audit import record_admin_action
+from app.admin.audit import list_security_events, record_admin_action
 from app.auth.permissions import roles_required
 from app.extensions import db
 from app.models import ReportAuditLog, ReportPermission, User
@@ -188,7 +188,37 @@ def _set_report_permission(artifact_id: int, force_action: str | None = None):
 @admin_bp.get("/security")
 @roles_required("administrator")
 def security():
-    events = SecurityEvent.query.order_by(SecurityEvent.created_at.desc()).limit(200).all()
+    category = request.args.get("category", "").strip()
+    outcome = request.args.get("outcome", "").strip()
+    raw_actor = request.args.get("actor", "").strip()
+    raw_page = request.args.get("page", "1").strip()
+    allowed_categories = {
+        "authentication", "authorization", "account_management", "administrative",
+        "report_access", "report_permission", "governance",
+    }
+    allowed_outcomes = {"success", "failure", "denied", "completed"}
+    if category and category not in allowed_categories:
+        abort(400)
+    if outcome and outcome not in allowed_outcomes:
+        abort(400)
+    if raw_actor and not raw_actor.isdecimal():
+        abort(400)
+    if not raw_page.isdecimal() or int(raw_page) < 1:
+        abort(400)
+    try:
+        start_date = date.fromisoformat(request.args["start_date"]) if request.args.get("start_date") else None
+        end_date = date.fromisoformat(request.args["end_date"]) if request.args.get("end_date") else None
+    except ValueError:
+        abort(400)
+    if start_date and end_date and start_date > end_date:
+        abort(400)
+    page = int(raw_page)
+    start = datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc) if start_date else None
+    end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc) if end_date else None
+    events, total = list_security_events(
+        category=category, outcome=outcome, actor_id=int(raw_actor) if raw_actor else None,
+        start=start, end=end, page=page, per_page=50,
+    )
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
     recent = SecurityEvent.query.filter(
         SecurityEvent.event_type == "login_failed", SecurityEvent.created_at >= cutoff
@@ -197,8 +227,48 @@ def security():
     suspicious_ips = sorted(
         ((ip, count) for ip, count in counts.items() if count >= 5), key=lambda row: (-row[1], row[0])
     )
-    return render_template("admin/security.html", title="Suspicious Activity", events=events,
-                           suspicious_ips=suspicious_ips)
+    return render_template(
+        "admin/security.html", title="Security Monitoring", events=events,
+        suspicious_ips=suspicious_ips, categories=sorted(allowed_categories),
+        outcomes=sorted(allowed_outcomes), actors=User.query.order_by(User.username).all(),
+        filters={"category": category, "outcome": outcome, "actor": raw_actor,
+                 "start_date": start_date.isoformat() if start_date else "",
+                 "end_date": end_date.isoformat() if end_date else ""},
+        page=page, per_page=50, total=total, page_count=max(1, (total + 49) // 50),
+    )
+
+
+@admin_bp.get("/security/events")
+@roles_required("administrator")
+def security_events_api():
+    """Administrator-only filtered view of the existing security and audit records."""
+    category = request.args.get("category", "").strip()
+    outcome = request.args.get("outcome", "").strip()
+    actor = request.args.get("actor", "").strip()
+    page = request.args.get("page", "1").strip()
+    if category and category not in {
+        "authentication", "authorization", "account_management", "administrative",
+        "report_access", "report_permission", "governance",
+    }:
+        abort(400)
+    if outcome and outcome not in {"success", "failure", "denied", "completed"}:
+        abort(400)
+    if (actor and not actor.isdecimal()) or not page.isdecimal() or int(page) < 1:
+        abort(400)
+    try:
+        start_date = date.fromisoformat(request.args["start_date"]) if request.args.get("start_date") else None
+        end_date = date.fromisoformat(request.args["end_date"]) if request.args.get("end_date") else None
+    except ValueError:
+        abort(400)
+    if start_date and end_date and start_date > end_date:
+        abort(400)
+    start = datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc) if start_date else None
+    end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc) if end_date else None
+    rows, total = list_security_events(
+        category=category, outcome=outcome, actor_id=int(actor) if actor else None,
+        start=start, end=end, page=int(page), per_page=50,
+    )
+    return jsonify({"events": rows, "page": int(page), "per_page": 50, "total": total})
 
 
 @admin_bp.get("/audit")

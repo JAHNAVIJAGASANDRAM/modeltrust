@@ -1,8 +1,49 @@
 {% extends "base.html" %}
-{% block title %}Suspicious Activity — ModelTrust{% endblock %}
-{% block page_heading %}Suspicious Activity{% endblock %}
-{% block page_subheading %}Recent failed sign-in attempts and repeated source addresses{% endblock %}
+{% block title %}Security Monitoring — ModelTrust{% endblock %}
+{% block page_heading %}Security Monitoring{% endblock %}
+{% block page_subheading %}Authentication, authorization, account, administrative, governance, and report audit events{% endblock %}
 {% block content %}
-<section class="card mb-4"><div class="card-header">Sources with at least five failed sign-ins in 15 minutes</div><div class="card-body">{% for ip, count in suspicious_ips %}<div>{{ ip }} <span class="badge text-bg-warning">{{ count }} attempts</span></div>{% else %}<span class="text-secondary">No source met this threshold.</span>{% endfor %}</div></section>
-<div class="table-responsive"><table class="table table-hover"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Identity fingerprint</th><th>Source IP</th></tr></thead><tbody>{% for event in events %}<tr><td>{{ event.created_at }}</td><td>{{ event.event_type }}</td><td><code>{{ event.identity_fingerprint[:16] }}…</code></td><td>{{ event.ip_address or '—' }}</td></tr>{% else %}<tr><td colspan="4" class="text-secondary">No security events recorded.</td></tr>{% endfor %}</tbody></table></div>
+<section class="card mb-4">
+  <div class="card-header">Sources with at least five failed sign-ins in 15 minutes</div>
+  <div class="card-body">
+    {% for ip, count in suspicious_ips %}<div>{{ ip }} <span class="badge text-bg-warning">{{ count }} attempts</span></div>
+    {% else %}<span class="text-secondary">No source met this threshold.</span>{% endfor %}
+  </div>
+</section>
+
+<form method="get" class="card mb-3"><div class="card-body row g-2 align-items-end">
+  <div class="col-sm-6 col-lg-2"><label class="form-label" for="eventCategory">Category</label>
+    <select class="form-select" name="category" id="eventCategory"><option value="">All</option>
+      {% for value in categories %}<option value="{{ value }}" {% if filters.category == value %}selected{% endif %}>{{ value|replace('_', ' ')|title }}</option>{% endfor %}
+    </select></div>
+  <div class="col-sm-6 col-lg-2"><label class="form-label" for="eventOutcome">Outcome</label>
+    <select class="form-select" name="outcome" id="eventOutcome"><option value="">All</option>
+      {% for value in outcomes %}<option value="{{ value }}" {% if filters.outcome == value %}selected{% endif %}>{{ value|title }}</option>{% endfor %}
+    </select></div>
+  <div class="col-sm-6 col-lg-2"><label class="form-label" for="eventActor">Actor</label>
+    <select class="form-select" name="actor" id="eventActor"><option value="">All</option>
+      {% for actor in actors %}<option value="{{ actor.id }}" {% if filters.actor == actor.id|string %}selected{% endif %}>{{ actor.username }}</option>{% endfor %}
+    </select></div>
+  <div class="col-sm-6 col-lg-2"><label class="form-label" for="eventStart">From</label><input class="form-control" type="date" name="start_date" id="eventStart" value="{{ filters.start_date }}"></div>
+  <div class="col-sm-6 col-lg-2"><label class="form-label" for="eventEnd">To</label><input class="form-control" type="date" name="end_date" id="eventEnd" value="{{ filters.end_date }}"></div>
+  <div class="col-sm-6 col-lg-2 d-flex gap-2"><button class="btn btn-primary" type="submit">Filter</button><a class="btn btn-outline-secondary" href="{{ url_for('admin.security') }}">Clear</a></div>
+</div></form>
+
+<p class="small text-secondary">{{ total }} event(s); page {{ page }} of {{ page_count }}. Successful and denied/failed outcomes are marked separately.</p>
+<div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Time (UTC)</th><th>Category</th><th>Event</th><th>Outcome</th><th>Actor</th><th>Target</th><th>Source IP</th><th>Details</th></tr></thead><tbody>
+{% for event in events %}<tr>
+  <td>{{ event.created_at }}</td><td>{{ event.category|replace('_', ' ')|title }}</td><td>{{ event.action }}</td>
+  <td><span class="badge {% if event.outcome == 'success' or event.outcome == 'completed' %}text-bg-success{% else %}text-bg-danger{% endif %}">{{ event.outcome|title }}</span></td>
+  <td>{{ event.actor or 'Unknown' }}{% if event.actor_user_id %}<span class="text-secondary"> (#{{ event.actor_user_id }})</span>{% endif %}</td>
+  <td>{% if event.target_type %}{{ event.target_type }}{% if event.target_id %} #{{ event.target_id }}{% endif %}{% else %}—{% endif %}</td>
+  <td>{{ event.source_ip or '—' }}</td>
+  <td class="text-break">{{ event.details or '—' }}</td>
+</tr>{% else %}<tr><td colspan="8" class="text-secondary">No matching security events.</td></tr>{% endfor %}
+</tbody></table></div>
+<nav aria-label="Security event pages"><ul class="pagination">
+  {% set previous = page - 1 %}{% set following = page + 1 %}
+  <li class="page-item {% if page <= 1 %}disabled{% endif %}"><a class="page-link" href="{{ url_for('admin.security', category=filters.category, outcome=filters.outcome, actor=filters.actor, start_date=filters.start_date, end_date=filters.end_date, page=previous) }}">Previous</a></li>
+  <li class="page-item disabled"><span class="page-link">{{ page }} / {{ page_count }}</span></li>
+  <li class="page-item {% if page >= page_count %}disabled{% endif %}"><a class="page-link" href="{{ url_for('admin.security', category=filters.category, outcome=filters.outcome, actor=filters.actor, start_date=filters.start_date, end_date=filters.end_date, page=following) }}">Next</a></li>
+</ul></nav>
 {% endblock %}
